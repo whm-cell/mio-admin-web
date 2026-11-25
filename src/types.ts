@@ -515,7 +515,7 @@ export interface ComputeWorkerExecutionView {
   executionId: string;
   instanceId: string;
   bootId: string;
-  protocol: string;
+  protocol: ComputeWorkerExecutionProtocol;
   jobId: string;
   attemptId: string | null;
   inspectionId: string | null;
