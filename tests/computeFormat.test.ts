@@ -10,6 +10,7 @@ import {
   formatLimitsTriple,
   formatSlotDuration,
   formatTimelineEventLabel,
+  formatExecutionProtocol,
   validateComputeLimitsDraft,
   validateJobIdFilter,
 } from '../src/components/computeFormat';
@@ -288,6 +289,11 @@ describe('compute status labels, UUID filters, and error code mappings', () => {
         identity: 'queue-item-1',
       }),
     ).toContain('探测 阻断 (HOLD)');
+  });
+
+  it('labels standalone video probes separately from media executions', () => {
+    expect(formatExecutionProtocol('video.probe.v1')).toBe('视频探测 · video.probe.v1');
+    expect(formatExecutionProtocol('media')).toBe('media');
   });
 
   it('includes localized error code labels for all compute worker observability error codes', () => {

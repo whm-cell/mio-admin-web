@@ -397,7 +397,8 @@ export interface ComputeWorkerLimits {
 
 export type ComputeWorkerStatus = 'online' | 'stale' | 'offline' | 'unseen';
 
-export type ComputeWorkerExecutionProtocol = 'transcode.v1' | 'audio.inspect.v1' | 'media';
+export type ComputeWorkerExecutionProtocol =
+  'transcode.v1' | 'audio.inspect.v1' | 'video.probe.v1' | 'media';
 
 export type ComputeWorkerExecutionState =
   'queued' | 'active' | 'released' | 'cancelled' | 'unknown';

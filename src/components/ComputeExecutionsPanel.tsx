@@ -11,6 +11,7 @@ import {
   EXECUTION_STATE_META,
   formatComputeClockTime,
   formatComputeDateTime,
+  formatExecutionProtocol,
   formatSlotDuration,
   formatTimelineEventLabel,
   validateJobIdFilter,
@@ -165,7 +166,9 @@ function ExecutionDetailCard({
                 >
                   {EXECUTION_STATE_META[detail.state].label}
                 </span>
-                <span className="font-mono text-[11px] text-slate-500">{detail.protocol}</span>
+                <span className="font-mono text-[11px] text-slate-500">
+                  {formatExecutionProtocol(detail.protocol)}
+                </span>
               </dd>
             </div>
             <div className="rounded-lg bg-slate-50 border border-slate-100 p-3">
@@ -326,7 +329,9 @@ function ExecutionsTableSection({
                         {COMPUTE_METRIC_LABELS[row.resource]}
                       </span>
                       <span className="text-slate-400 mx-1">·</span>
-                      <span className="font-mono text-[11px] text-slate-500">{row.protocol}</span>
+                      <span className="font-mono text-[11px] text-slate-500">
+                        {formatExecutionProtocol(row.protocol)}
+                      </span>
                     </td>
                     <td className="py-2.5 px-4 whitespace-nowrap">
                       <span
