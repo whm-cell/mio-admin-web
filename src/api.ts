@@ -17,6 +17,8 @@ import type {
   ComputeWorkersListResponse,
   DiscoveryCandidateItem,
   DiscoveryResult,
+  DramaSettings,
+  DramaSettingsUpdate,
   GlobalSettingsResponse,
   MonitoringData,
   MonitoringWindow,
@@ -339,6 +341,14 @@ export const adminApi = {
 
   updateGlobalSettings: (payload: UpdateGlobalSettingsInput) =>
     request<GlobalSettingsResponse>('/settings/global', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  getDramaSettings: () => request<DramaSettings>('/settings/drama', { cache: 'no-store' }),
+
+  updateDramaSettings: (payload: DramaSettingsUpdate) =>
+    request<DramaSettings>('/settings/drama', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
