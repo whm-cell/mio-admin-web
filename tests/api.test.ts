@@ -1,6 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError, adminApi } from '../src/api';
-import type { GlobalSettingsResponse, UpdateGlobalSettingsInput } from '../src/types';
+import { parseSubjectImageConcurrency } from '../src/components/DramaSettingsCard';
+import type {
+  DramaSettings,
+  DramaSettingsUpdate,
+  GlobalSettingsResponse,
+  UpdateGlobalSettingsInput,
+} from '../src/types';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -226,6 +232,63 @@ describe('adminApi', () => {
     expect(patchInit?.body).toBe(JSON.stringify(updatePayload));
   });
 
+  it('reads and patches drama settings with the revision and concurrency on the admin endpoint', async () => {
+    const initial: DramaSettings = {
+      revision: 0,
+      subjectImageConcurrency: 8,
+      bounds: { min: 3, max: 24, default: 8 },
+      updatedBy: null,
+      updatedAt: null,
+    };
+    const payload: DramaSettingsUpdate = {
+      expectedRevision: initial.revision,
+      subjectImageConcurrency: 20,
+    };
+    const updated: DramaSettings = {
+      ...initial,
+      revision: 1,
+      subjectImageConcurrency: payload.subjectImageConcurrency,
+      updatedBy: 'admin-test',
+      updatedAt: '2026-05-09T12:00:00.000Z',
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(initial))
+      .mockResolvedValueOnce(jsonResponse(updated));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.getDramaSettings()).resolves.toEqual(initial);
+    const [getUrl, getInit] = fetchMock.mock.calls[0]!;
+    expect(getUrl).toBe('/api/v1/admin/settings/drama');
+    expect(getInit?.method ?? 'GET').toBe('GET');
+    expect(getInit?.body).toBeUndefined();
+    expect(getInit?.cache).toBe('no-store');
+    expect(getInit?.credentials).toBe('include');
+
+    await expect(adminApi.updateDramaSettings(payload)).resolves.toEqual(updated);
+    const [patchUrl, patchInit] = fetchMock.mock.calls[1]!;
+    expect(patchUrl).toBe('/api/v1/admin/settings/drama');
+    expect(patchInit?.method).toBe('PATCH');
+    expect(patchInit?.body).toBe(JSON.stringify(payload));
+    expect(patchInit?.credentials).toBe('include');
+    expect(new Headers(patchInit?.headers).get('Content-Type')).toBe('application/json');
+  });
+
+  it('surfaces a stale drama revision and an invalid concurrency as API errors', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ error: { code: 'SETTINGS_CONFLICT' } }, 409))
+      .mockResolvedValueOnce(jsonResponse({ error: { code: 'ADMIN_INPUT_INVALID' } }, 400));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      adminApi.updateDramaSettings({ expectedRevision: 2, subjectImageConcurrency: 7 }),
+    ).rejects.toMatchObject({ status: 409, code: 'SETTINGS_CONFLICT' });
+    await expect(
+      adminApi.updateDramaSettings({ expectedRevision: 3, subjectImageConcurrency: 2.5 }),
+    ).rejects.toMatchObject({ status: 400, code: 'ADMIN_INPUT_INVALID' });
+  });
+
   it('maps 409 SETTINGS_CONFLICT to localized ApiClientError', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(
       jsonResponse(
@@ -420,5 +483,22 @@ describe('adminApi', () => {
       code: 'WORKER_REVISION_CONFLICT',
       message: '其他操作员已更新该实例的配置修订，请刷新最新配置后重填',
     });
+  });
+});
+
+describe('drama concurrency input', () => {
+  it('accepts integers at both server bounds and rejects fractions and out-of-range values', () => {
+    const bounds = { min: 5, max: 23, default: 9 };
+    expect(parseSubjectImageConcurrency('5', bounds)).toBe(5);
+    expect(parseSubjectImageConcurrency('23', bounds)).toBe(23);
+    expect(parseSubjectImageConcurrency('4', bounds)).toBeNull();
+    expect(parseSubjectImageConcurrency('24', bounds)).toBeNull();
+    expect(parseSubjectImageConcurrency('7.5', bounds)).toBeNull();
+  });
+
+  it('keeps an empty draft distinct from an allowed zero', () => {
+    const bounds = { min: 0, max: 6, default: 2 };
+    expect(parseSubjectImageConcurrency('', bounds)).toBeNull();
+    expect(parseSubjectImageConcurrency('0', bounds)).toBe(0);
   });
 });

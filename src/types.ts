@@ -385,6 +385,23 @@ export interface UpdateGlobalSettingsInput {
   auth: GlobalAuthSettings;
 }
 
+export interface DramaSettings {
+  readonly revision: number;
+  readonly subjectImageConcurrency: number;
+  readonly bounds: {
+    readonly min: number;
+    readonly max: number;
+    readonly default: number;
+  };
+  readonly updatedBy: string | null;
+  readonly updatedAt: string | null;
+}
+
+export interface DramaSettingsUpdate {
+  readonly expectedRevision: number;
+  readonly subjectImageConcurrency: number;
+}
+
 export type ComputeWorkerResourceClass = 'encode' | 'probe';
 
 export type ComputeWorkerMetricKey = 'total' | 'encode' | 'probe';

@@ -19,6 +19,7 @@ import type {
   GlobalSettingsResponse,
   GlobalSettingsRuntimeInfo,
 } from '../types';
+import { DramaSettingsCard } from './DramaSettingsCard';
 import { OneLinkSsoSettingsCard } from './OneLinkSsoSettingsCard';
 
 const SIX_DIGIT_CODE_RE = /^\d{6}$/;
@@ -670,6 +671,7 @@ export function GlobalSettingsPage() {
       )}
 
       <OneLinkSsoSettingsCard />
+      <DramaSettingsCard />
     </div>
   );
 }
