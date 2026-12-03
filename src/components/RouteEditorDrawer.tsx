@@ -13,6 +13,7 @@ import {
 import { useEffect, useMemo, useState } from 'react';
 import { adminApi } from '../api';
 import type { AdminModelItem, Category, RouteTemplateItem } from '../types';
+import { CHAT_CONTEXT_WINDOW_SHORTCUTS } from './chatContextWindow';
 
 interface RouteEditorDrawerProps {
   model: AdminModelItem | null;
@@ -1240,6 +1241,51 @@ export function RouteEditorDrawer({
                             placeholder="如 128000"
                             className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
                           />
+                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                            {CHAT_CONTEXT_WINDOW_SHORTCUTS.map((opt) => {
+                              const active =
+                                Number(capabilityMetadata.contextWindow) === opt.tokens;
+                              return (
+                                <button
+                                  key={opt.label}
+                                  type="button"
+                                  onClick={() =>
+                                    syncDraft({
+                                      ...routeDraft,
+                                      capabilityMetadata: {
+                                        ...capabilityMetadata,
+                                        contextWindow: opt.tokens,
+                                      },
+                                    })
+                                  }
+                                  title={`${opt.tokens.toLocaleString('en-US')} tokens`}
+                                  className={`px-1.5 py-0.5 rounded border text-[10px] font-mono transition cursor-pointer ${
+                                    active
+                                      ? 'border-indigo-500 bg-indigo-50 text-indigo-700 font-semibold'
+                                      : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
+                                  }`}
+                                >
+                                  {opt.label}
+                                </button>
+                              );
+                            })}
+                            {capabilityMetadata.contextWindow !== undefined && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = { ...capabilityMetadata };
+                                  delete next.contextWindow;
+                                  syncDraft({ ...routeDraft, capabilityMetadata: next });
+                                }}
+                                className="px-1.5 py-0.5 rounded border border-slate-200 bg-white hover:bg-rose-50 hover:text-rose-600 text-[10px] text-slate-500 cursor-pointer"
+                              >
+                                清空
+                              </button>
+                            )}
+                          </div>
+                          <p className="text-[10px] text-slate-500 mt-1">
+                            普通对话可留空；漫剧分块与自动压缩必填，不可高于模型真实上限。
+                          </p>
                         </div>
                         <div className="flex items-end pb-1">
                           <label className="inline-flex items-center gap-2 cursor-pointer">

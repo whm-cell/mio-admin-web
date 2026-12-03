@@ -24,6 +24,12 @@ import type {
   RouteTemplateItem,
 } from '../types';
 import { RouteEditorDrawer } from './RouteEditorDrawer';
+import { BatchChatContextModal } from './BatchChatContextModal';
+import {
+  formatContextWindowTokens,
+  isChatRouteMissingContextWindow,
+  readChatContextWindow,
+} from './chatContextWindow';
 
 function summarizeImageRoute(route: Record<string, unknown> | null): string {
   if (!route) return '—';
@@ -52,7 +58,9 @@ function summarizeChatRoute(route: Record<string, unknown> | null): string {
   const modalities = Array.isArray(meta.inputModalities)
     ? (meta.inputModalities as string[]).join('+')
     : 'text';
-  return `${String(route.driver)} · maxTokens=${Number(meta.maxOutputTokens ?? 1024)} · 输入=${modalities}`;
+  const ctx = readChatContextWindow(route);
+  const ctxPart = ctx ? ` · ctx=${formatContextWindowTokens(ctx)}` : '';
+  return `${String(route.driver)} · maxTokens=${Number(meta.maxOutputTokens ?? 1024)}${ctxPart} · 输入=${modalities}`;
 }
 
 export function ModelCatalogPage() {
@@ -79,6 +87,11 @@ export function ModelCatalogPage() {
   const [categoryFilter, setCategoryFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [visibilityFilter, setVisibilityFilter] = useState('');
+  const [missingChatContextOnly, setMissingChatContextOnly] = useState(false);
+
+  // Batch chat contextWindow selection (active in chat view or missing-context filter)
+  const [selectedChatModelIds, setSelectedChatModelIds] = useState<Set<string>>(new Set());
+  const [batchContextModalOpen, setBatchContextModalOpen] = useState(false);
 
   // Probe key bar
   const [probeApiKey, setProbeApiKey] = useState('');
@@ -167,6 +180,33 @@ export function ModelCatalogPage() {
   const editingModel = useMemo(
     () => (editingModelId ? (items.find((i) => i.rawModelId === editingModelId) ?? null) : null),
     [items, editingModelId],
+  );
+
+  const isChatContextFilterAvailable = categoryFilter === '' || categoryFilter === 'chat';
+  const showChatContextBatchMode = categoryFilter === 'chat' || missingChatContextOnly;
+
+  const missingChatContextCount = useMemo(
+    () => items.filter((item) => isChatRouteMissingContextWindow(item)).length,
+    [items],
+  );
+
+  const displayedItems = useMemo(
+    () =>
+      missingChatContextOnly
+        ? items.filter((item) => isChatRouteMissingContextWindow(item))
+        : items,
+    [items, missingChatContextOnly],
+  );
+
+  const selectableChatItems = useMemo(
+    () => displayedItems.filter((item) => item.chatRoute !== null),
+    [displayedItems],
+  );
+
+  const selectedChatTargets = useMemo(
+    () =>
+      items.filter((item) => item.chatRoute !== null && selectedChatModelIds.has(item.rawModelId)),
+    [items, selectedChatModelIds],
   );
 
   const openCandidatesModalWithList = (list: DiscoveryCandidateItem[]) => {
@@ -539,7 +579,14 @@ export function ModelCatalogPage() {
 
         <select
           value={categoryFilter}
-          onChange={(e) => setCategoryFilter(e.target.value)}
+          onChange={(e) => {
+            const nextCat = e.target.value;
+            setCategoryFilter(nextCat);
+            if (nextCat !== '' && nextCat !== 'chat') {
+              setMissingChatContextOnly(false);
+              setSelectedChatModelIds(new Set());
+            }
+          }}
           className="px-3 py-2 text-xs bg-white rounded-lg border border-slate-200"
         >
           <option value="">全部模态</option>
@@ -549,6 +596,28 @@ export function ModelCatalogPage() {
             </option>
           ))}
         </select>
+
+        {isChatContextFilterAvailable && (
+          <button
+            type="button"
+            onClick={() => {
+              setMissingChatContextOnly((prev) => {
+                const next = !prev;
+                if (!next) setSelectedChatModelIds(new Set());
+                return next;
+              });
+            }}
+            className={`px-3 py-2 rounded-lg border text-xs font-medium transition cursor-pointer ${
+              missingChatContextOnly
+                ? 'border-amber-400 bg-amber-50 text-amber-900'
+                : missingChatContextCount > 0
+                  ? 'border-amber-200 bg-amber-50/50 hover:bg-amber-50 text-amber-800'
+                  : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-600'
+            }`}
+          >
+            仅看缺 contextWindow ({missingChatContextCount})
+          </button>
+        )}
 
         <select
           value={statusFilter}
@@ -582,12 +651,85 @@ export function ModelCatalogPage() {
         </button>
       </div>
 
+      {/* Chat ContextWindow Batch Toolbar (strictly scoped to chat category / missing-context view) */}
+      {showChatContextBatchMode && (
+        <div className="rounded-xl bg-indigo-50/60 border border-indigo-200/80 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 text-slate-700">
+            <span className="font-semibold text-indigo-900">文本路由上下文管理</span>
+            <span>
+              当前视图可配置 {selectableChatItems.length} 条对话路由，其中{' '}
+              <strong
+                className={missingChatContextCount > 0 ? 'text-amber-800' : 'text-emerald-700'}
+              >
+                {missingChatContextCount}
+              </strong>{' '}
+              条未设 <code className="font-mono">contextWindow</code>
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {missingChatContextCount > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  const missingIds = displayedItems
+                    .filter((item) => isChatRouteMissingContextWindow(item))
+                    .map((item) => item.rawModelId);
+                  setSelectedChatModelIds(new Set(missingIds));
+                }}
+                className="px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white hover:bg-amber-50 text-amber-900 font-medium cursor-pointer"
+              >
+                选中当前缺上下文项
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={selectedChatTargets.length === 0}
+              onClick={() => setBatchContextModalOpen(true)}
+              className="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-medium cursor-pointer"
+            >
+              批量设置上下文窗口 ({selectedChatTargets.length})
+            </button>
+            {selectedChatTargets.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setSelectedChatModelIds(new Set())}
+                className="px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 cursor-pointer"
+              >
+                清空勾选
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
       {/* Main Platform Model CRUD Table */}
       <div className="rounded-xl bg-white border border-slate-200 shadow-2xs overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-left border-collapse">
             <thead>
               <tr className="bg-slate-50/80 border-b border-slate-200 text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                {showChatContextBatchMode && (
+                  <th className="py-3 pl-4 pr-1 w-9">
+                    <input
+                      type="checkbox"
+                      aria-label="全选当前文本路由"
+                      checked={
+                        selectableChatItems.length > 0 &&
+                        selectableChatItems.every((i) => selectedChatModelIds.has(i.rawModelId))
+                      }
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedChatModelIds(
+                            new Set(selectableChatItems.map((i) => i.rawModelId)),
+                          );
+                        } else {
+                          setSelectedChatModelIds(new Set());
+                        }
+                      }}
+                      className="h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                    />
+                  </th>
+                )}
                 <th className="py-3 px-4">模型 ID / 名称 / 模态</th>
                 <th className="py-3 px-4 w-[26%]">展示描述 / OneLink 原文</th>
                 <th className="py-3 px-4 w-[28%]">Mio 当前开放参数与调用要求</th>
@@ -596,16 +738,21 @@ export function ModelCatalogPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
-              {items.length === 0 ? (
+              {displayedItems.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-12 text-center text-slate-400">
+                  <td
+                    colSpan={showChatContextBatchMode ? 6 : 5}
+                    className="py-12 text-center text-slate-400"
+                  >
                     {loading
                       ? '正在加载平台模型主表…'
-                      : '平台模型主表暂无数据。请在上方粘贴 OneLink API Key 点击「加载并预览导入」，或点击「新建平台模型」。'}
+                      : missingChatContextOnly
+                        ? '当前筛选范围内没有缺少 contextWindow 的文本路由。'
+                        : '平台模型主表暂无数据。请在上方粘贴 OneLink API Key 点击「加载并预览导入」，或点击「新建平台模型」。'}
                   </td>
                 </tr>
               ) : (
-                items.map((item) => {
+                displayedItems.map((item) => {
                   const hasEnabled =
                     Boolean(item.chatRouteMeta?.enabled) || Boolean(item.imageRouteMeta?.enabled);
                   const hasAnyRoute = item.chatRouteMeta !== null || item.imageRouteMeta !== null;
@@ -628,6 +775,31 @@ export function ModelCatalogPage() {
                         !item.policy.userVisible ? 'bg-rose-50/20' : ''
                       }`}
                     >
+                      {showChatContextBatchMode && (
+                        <td className="py-3.5 pl-4 pr-1 align-top">
+                          {item.chatRoute !== null ? (
+                            <input
+                              type="checkbox"
+                              aria-label={`选择 ${item.rawModelId}`}
+                              checked={selectedChatModelIds.has(item.rawModelId)}
+                              onChange={(e) => {
+                                const next = new Set(selectedChatModelIds);
+                                if (e.target.checked) next.add(item.rawModelId);
+                                else next.delete(item.rawModelId);
+                                setSelectedChatModelIds(next);
+                              }}
+                              className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-indigo-600"
+                            />
+                          ) : (
+                            <span
+                              className="inline-block text-[10px] text-slate-300"
+                              title="未配置对话路由"
+                            >
+                              —
+                            </span>
+                          )}
+                        </td>
+                      )}
                       <td className="py-3.5 px-4 align-top">
                         <div className="font-mono font-semibold text-slate-900 break-all">
                           {item.rawModelId}
@@ -682,16 +854,26 @@ export function ModelCatalogPage() {
                             )}
                             {item.chatRouteMeta && (
                               <div>
-                                <span
-                                  className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium mr-1.5 ${
-                                    item.chatRouteMeta.enabled
-                                      ? 'bg-emerald-100 text-emerald-800'
-                                      : 'bg-slate-200 text-slate-600'
-                                  }`}
-                                >
-                                  对话 v{item.chatRouteMeta.declarationVersion} ·{' '}
-                                  {item.chatRouteMeta.enabled ? '已启用' : '已停用'}
-                                </span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${
+                                      item.chatRouteMeta.enabled
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    对话 v{item.chatRouteMeta.declarationVersion} ·{' '}
+                                    {item.chatRouteMeta.enabled ? '已启用' : '已停用'}
+                                  </span>
+                                  {readChatContextWindow(item.chatRoute) === null && (
+                                    <span
+                                      className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium"
+                                      title="普通对话可用；漫剧分块与自动压缩需声明真实 contextWindow"
+                                    >
+                                      缺 contextWindow（漫剧/压缩不可用）
+                                    </span>
+                                  )}
+                                </div>
                                 <div className="text-slate-700 mt-1">
                                   {summarizeChatRoute(item.chatRoute)}
                                 </div>
@@ -1212,6 +1394,26 @@ export function ModelCatalogPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* Modal 5: Batch Chat ContextWindow Update */}
+      {batchContextModalOpen && (
+        <BatchChatContextModal
+          targets={selectedChatTargets}
+          onClose={() => setBatchContextModalOpen(false)}
+          onRemoveTarget={(rawModelId) => {
+            const next = new Set(selectedChatModelIds);
+            next.delete(rawModelId);
+            setSelectedChatModelIds(next);
+            if (next.size === 0) setBatchContextModalOpen(false);
+          }}
+          onPublished={(msg) => {
+            setBatchContextModalOpen(false);
+            setSelectedChatModelIds(new Set());
+            setProbeBanner(msg);
+            void loadData();
+          }}
+        />
       )}
 
       {/* Slide-over Route & Model Drawer */}

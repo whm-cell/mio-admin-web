@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { adminApi } from '../api';
 import type { RouteTemplateItem } from '../types';
+import { formatContextWindowTokens, readChatContextWindow } from './chatContextWindow';
 
 function buildStarterRouteJson(operation: 'image.generate' | 'chat', driver: string): string {
   if (operation === 'chat') {
@@ -322,6 +323,19 @@ export function TemplatesPage() {
                   <span className="px-2 py-0.5 rounded bg-slate-100 font-mono text-slate-600">
                     {String(tpl.routeTemplate.submitPath ?? '')}
                   </span>
+                  {tpl.operation === 'chat' &&
+                    (() => {
+                      const ctx = readChatContextWindow(tpl.routeTemplate);
+                      return (
+                        <span
+                          className={`px-2 py-0.5 rounded font-mono ${
+                            ctx ? 'bg-emerald-50 text-emerald-700' : 'bg-amber-50 text-amber-800'
+                          }`}
+                        >
+                          {ctx ? `ctx=${formatContextWindowTokens(ctx)}` : 'ctx=未设'}
+                        </span>
+                      );
+                    })()}
                 </div>
 
                 {((tpl.uiHints.recommendedSizes?.length ?? 0) > 0 ||
