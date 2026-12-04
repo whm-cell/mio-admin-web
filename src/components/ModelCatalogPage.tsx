@@ -12,19 +12,28 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { adminApi } from '../api';
 import type {
   AdminCatalogSummary,
   AdminModelItem,
+  AdminPlatformDefaultItem,
   Category,
   DiscoveryCandidateItem,
+  PlatformDefaultUsage,
   ProbeStatus,
   RouteTemplateItem,
 } from '../types';
 import { RouteEditorDrawer } from './RouteEditorDrawer';
 import { BatchChatContextModal } from './BatchChatContextModal';
+import {
+  PlatformDefaultsCard,
+  PlatformDefaultBadges,
+  PlatformDefaultActions,
+} from './PlatformDefaultsCard';
+import { createModelCatalogReader } from './modelCatalogReads';
+import type { ModelCatalogFilters } from './modelCatalogReads';
 import {
   formatContextWindowTokens,
   isChatRouteMissingContextWindow,
@@ -63,9 +72,38 @@ function summarizeChatRoute(route: Record<string, unknown> | null): string {
   return `${String(route.driver)} · maxTokens=${Number(meta.maxOutputTokens ?? 1024)}${ctxPart} · 输入=${modalities}`;
 }
 
+function summarizeVideoRoute(route: Record<string, unknown> | null): string {
+  if (!route) return '—';
+  const spec = route.paramSpec as {
+    supportedModes?: unknown;
+    parameters?: { resolutions?: unknown };
+  } | null;
+  const parts = typeof route.driver === 'string' ? [route.driver] : [];
+  if (Array.isArray(spec?.supportedModes) && spec.supportedModes.length > 0) {
+    parts.push(`模式：${spec.supportedModes.join('/')}`);
+  }
+  const resolutions = spec?.parameters?.resolutions;
+  if (Array.isArray(resolutions) && resolutions.length > 0) {
+    parts.push(`分辨率：${resolutions.join('/')}`);
+  }
+  return parts.join(' · ') || '—';
+}
+
 export function ModelCatalogPage() {
   const [summary, setSummary] = useState<AdminCatalogSummary | null>(null);
   const [items, setItems] = useState<AdminModelItem[]>([]);
+  const [fullItems, setFullItems] = useState<AdminModelItem[] | null>(null);
+  const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
+  const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
+  const [catalogReader] = useState(() =>
+    createModelCatalogReader({
+      onFullItems: setFullItems,
+      onFullError: setFullCatalogError,
+      onDefaults: setPlatformDefaults,
+    }),
+  );
+  const [savingDefault, setSavingDefault] = useState(false);
+  const [defaultError, setDefaultError] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeStatus | null>(null);
   const [templates, setTemplates] = useState<RouteTemplateItem[]>([]);
   const [drivers, setDrivers] = useState<{ chat: string[]; image: string[] }>({
@@ -88,6 +126,7 @@ export function ModelCatalogPage() {
   const [statusFilter, setStatusFilter] = useState('');
   const [visibilityFilter, setVisibilityFilter] = useState('');
   const [missingChatContextOnly, setMissingChatContextOnly] = useState(false);
+  const catalogFilters = useRef<ModelCatalogFilters>({});
 
   // Batch chat contextWindow selection (active in chat view or missing-context filter)
   const [selectedChatModelIds, setSelectedChatModelIds] = useState<Set<string>>(new Set());
@@ -134,6 +173,8 @@ export function ModelCatalogPage() {
   const [batchJsonText, setBatchJsonText] = useState('');
   const [batchSummary, setBatchSummary] = useState('');
   const [batchSubmitting, setBatchSubmitting] = useState(false);
+  const [modalError, setModalError] = useState<string | null>(null);
+  const modalVersion = useRef(0);
 
   const loadTemplatesOnly = useCallback(async () => {
     try {
@@ -146,36 +187,46 @@ export function ModelCatalogPage() {
     }
   }, []);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [catalogRes, probeRes, tplRes] = await Promise.all([
-        adminApi.listModels({
-          q: keyword.trim() || undefined,
-          category: categoryFilter || undefined,
-          status: statusFilter || undefined,
-          visibility: visibilityFilter || undefined,
-        }),
-        adminApi.getProbeStatus(),
-        adminApi.listTemplates(),
-      ]);
-      setSummary(catalogRes.summary);
-      setItems(catalogRes.items);
-      setProbe(probeRes);
-      setTemplates(tplRes.items);
-      setDrivers(tplRes.drivers);
-      setCategories(tplRes.categories);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载模型目录失败');
-    } finally {
-      setLoading(false);
-    }
-  }, [keyword, categoryFilter, statusFilter, visibilityFilter]);
+  const loadData = useCallback(
+    async (refreshFullCatalog = true) => {
+      setLoading(true);
+      setError(null);
+      const { catalog, isCurrent } = catalogReader.read(catalogFilters.current, refreshFullCatalog);
+      const loadCatalog = catalog.then((result) => {
+        if (!isCurrent()) return;
+        setSummary(result.summary);
+        setItems(result.items);
+      });
+      const loadMetadata = Promise.all([adminApi.getProbeStatus(), adminApi.listTemplates()]).then(
+        ([probeRes, tplRes]) => {
+          if (!isCurrent()) return;
+          setProbe(probeRes);
+          setTemplates(tplRes.items);
+          setDrivers(tplRes.drivers);
+          setCategories(tplRes.categories);
+        },
+      );
+      try {
+        await Promise.all([loadCatalog, loadMetadata]);
+      } catch (err) {
+        if (isCurrent()) setError(err instanceof Error ? err.message : '加载模型目录失败');
+      } finally {
+        if (isCurrent()) setLoading(false);
+      }
+    },
+    [catalogReader],
+  );
 
   useEffect(() => {
-    void loadData();
-  }, [loadData]);
+    catalogFilters.current = {
+      q: keyword.trim() || undefined,
+      category: categoryFilter || undefined,
+      status: statusFilter || undefined,
+      visibility: visibilityFilter || undefined,
+    };
+    void loadData(false);
+    return catalogReader.invalidate;
+  }, [catalogReader, loadData, keyword, categoryFilter, statusFilter, visibilityFilter]);
 
   const editingModel = useMemo(
     () => (editingModelId ? (items.find((i) => i.rawModelId === editingModelId) ?? null) : null),
@@ -322,25 +373,34 @@ export function ModelCatalogPage() {
   };
 
   const handleConfirmDeleteModel = async () => {
-    if (!deletingTarget) return;
+    if (!deletingTarget || deletingSubmitting) return;
+    const version = modalVersion.current;
     setDeletingSubmitting(true);
-    setError(null);
+    setModalError(null);
     try {
       const res = await adminApi.deleteModel(
         deletingTarget.rawModelId,
         ignoreFutureOnDelete,
         `Web 后台删除模型 ${deletingTarget.rawModelId}`,
       );
-      setDeletingTarget(null);
+      setDeletingTarget((current) => (current?.rawModelId === res.rawModelId ? null : current));
+      setItems((current) => current.filter((item) => item.rawModelId !== res.rawModelId));
       setProbeBanner(
         `已从平台模型主表删除 ${res.rawModelId}（同步级联删除 ${res.deletedRoutesCount} 条路由，C 端白名单即时隐藏阻断）`,
       );
-      await loadData();
+      void loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除模型失败');
+      if (modalVersion.current === version) {
+        setModalError(err instanceof Error ? err.message : '删除模型失败');
+      }
     } finally {
       setDeletingSubmitting(false);
     }
+  };
+
+  const closeDeleteModal = () => {
+    modalVersion.current += 1;
+    setDeletingTarget(null);
   };
 
   const handleClearSavedKey = async () => {
@@ -365,9 +425,31 @@ export function ModelCatalogPage() {
     }
   };
 
+  const handlePlatformDefaultChange = async (
+    usage: PlatformDefaultUsage,
+    rawModelId: string | null,
+  ) => {
+    if (savingDefault) return false;
+    setSavingDefault(true);
+    setDefaultError(null);
+    try {
+      const result = await adminApi.setPlatformDefault(usage, rawModelId);
+      setPlatformDefaults(result.platformDefaults);
+      await loadData();
+      return true;
+    } catch (err) {
+      setDefaultError(err instanceof Error ? err.message : '更新平台默认模型失败');
+      return false;
+    } finally {
+      setSavingDefault(false);
+    }
+  };
+
   const handleBatchImport = async () => {
+    if (batchSubmitting) return;
+    const version = modalVersion.current;
     setBatchSubmitting(true);
-    setError(null);
+    setModalError(null);
     try {
       const parsed = JSON.parse(batchJsonText) as unknown;
       const list = Array.isArray(parsed)
@@ -381,16 +463,25 @@ export function ModelCatalogPage() {
         list,
         batchSummary.trim() || 'Web 后台批量导入路由',
       );
-      setBatchModalOpen(false);
+      if (modalVersion.current === version) setBatchModalOpen(false);
       setProbeBanner(
         `批量发布完成：新增 ${res.inserted} 条，更新 ${res.updated} 条，未变化 ${res.unchanged} 条`,
       );
-      await loadData();
+      void loadData();
     } catch (err) {
-      setError(err instanceof Error ? err.message : '批量导入失败，请核对 JSON 格式与路由字段');
+      if (modalVersion.current === version) {
+        setModalError(
+          err instanceof Error ? err.message : '批量导入失败，请核对 JSON 格式与路由字段',
+        );
+      }
     } finally {
       setBatchSubmitting(false);
     }
+  };
+
+  const closeBatchModal = () => {
+    modalVersion.current += 1;
+    setBatchModalOpen(false);
   };
 
   const openExportRoutes = () => {
@@ -400,6 +491,8 @@ export function ModelCatalogPage() {
     ]);
     setBatchJsonText(JSON.stringify(exported, null, 2));
     setBatchSummary('');
+    modalVersion.current += 1;
+    setModalError(null);
     setBatchModalOpen(true);
   };
 
@@ -426,6 +519,15 @@ export function ModelCatalogPage() {
 
   return (
     <div className="space-y-5">
+      <PlatformDefaultsCard
+        items={fullItems}
+        platformDefaults={platformDefaults}
+        candidatesError={fullCatalogError}
+        saving={savingDefault}
+        error={defaultError}
+        onChange={handlePlatformDefaultChange}
+      />
+
       {/* KPI Summary Cards */}
       {summary && (
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
@@ -558,7 +660,10 @@ export function ModelCatalogPage() {
           </div>
         )}
         {error && (
-          <div className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700">
+          <div
+            role="alert"
+            className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700"
+          >
             {error}
           </div>
         )}
@@ -753,9 +858,9 @@ export function ModelCatalogPage() {
                 </tr>
               ) : (
                 displayedItems.map((item) => {
-                  const hasEnabled =
-                    Boolean(item.chatRouteMeta?.enabled) || Boolean(item.imageRouteMeta?.enabled);
-                  const hasAnyRoute = item.chatRouteMeta !== null || item.imageRouteMeta !== null;
+                  const routeMetas = [item.chatRouteMeta, item.imageRouteMeta, item.videoRouteMeta];
+                  const hasEnabled = routeMetas.some((route) => route?.enabled);
+                  const hasAnyRoute = routeMetas.some(Boolean);
                   const effectiveDesc =
                     item.description ??
                     (typeof item.benchmarkMetadata?.description === 'string' &&
@@ -823,6 +928,7 @@ export function ModelCatalogPage() {
                               隐藏补录
                             </span>
                           )}
+                          <PlatformDefaultBadges item={item} platformDefaults={platformDefaults} />
                         </div>
                       </td>
 
@@ -879,6 +985,23 @@ export function ModelCatalogPage() {
                                 </div>
                               </div>
                             )}
+                            {item.videoRouteMeta && (
+                              <div>
+                                <span
+                                  className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${
+                                    item.videoRouteMeta.enabled
+                                      ? 'bg-emerald-100 text-emerald-800'
+                                      : 'bg-slate-200 text-slate-600'
+                                  }`}
+                                >
+                                  视频 v{item.videoRouteMeta.declarationVersion} ·{' '}
+                                  {item.videoRouteMeta.enabled ? '已启用' : '已停用'}
+                                </span>
+                                <div className="text-slate-700 mt-1 leading-relaxed">
+                                  {summarizeVideoRoute(item.videoRoute)}
+                                </div>
+                              </div>
+                            )}
                           </>
                         ) : (
                           <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium">
@@ -915,7 +1038,10 @@ export function ModelCatalogPage() {
                         </button>
                         <div className="text-[11px] text-slate-500">
                           {item.userDiscoveredCount} 账号发现 ·{' '}
-                          {item.userVerifiedChatCount + item.userVerifiedImageCount} 账号实测
+                          {item.userVerifiedChatCount +
+                            item.userVerifiedImageCount +
+                            item.userVerifiedVideoCount}{' '}
+                          账号实测
                         </div>
                       </td>
 
@@ -924,7 +1050,7 @@ export function ModelCatalogPage() {
                           <button
                             type="button"
                             onClick={() => setEditingModelId(item.rawModelId)}
-                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium transition cursor-pointer ${
+                            className={`inline-flex items-center gap-1 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition cursor-pointer ${
                               hasEnabled
                                 ? 'border border-slate-300 bg-white hover:bg-slate-50 text-slate-800'
                                 : 'bg-indigo-600 hover:bg-indigo-700 text-white'
@@ -936,8 +1062,10 @@ export function ModelCatalogPage() {
                           <button
                             type="button"
                             onClick={() => {
+                              modalVersion.current += 1;
                               setDeletingTarget(item);
                               setIgnoreFutureOnDelete(true);
+                              setModalError(null);
                             }}
                             className="p-1.5 rounded-lg border border-slate-200 text-slate-400 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 transition cursor-pointer"
                             title="删除该模型"
@@ -945,6 +1073,12 @@ export function ModelCatalogPage() {
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
                         </div>
+                        <PlatformDefaultActions
+                          item={item}
+                          platformDefaults={platformDefaults}
+                          saving={savingDefault}
+                          onChange={handlePlatformDefaultChange}
+                        />
                       </td>
                     </tr>
                   );
@@ -1321,10 +1455,18 @@ export function ModelCatalogPage() {
               />
               <span>后续重新加载 OneLink 候选列表时，将该型号标记为「已忽略」且默认不勾选</span>
             </label>
+            {modalError && (
+              <p
+                role="alert"
+                className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700"
+              >
+                {modalError}
+              </p>
+            )}
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setDeletingTarget(null)}
+                onClick={closeDeleteModal}
                 className="px-3.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 cursor-pointer"
               >
                 取消
@@ -1352,7 +1494,7 @@ export function ModelCatalogPage() {
               </h3>
               <button
                 type="button"
-                onClick={() => setBatchModalOpen(false)}
+                onClick={closeBatchModal}
                 className="text-xs text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 关闭
@@ -1375,10 +1517,18 @@ export function ModelCatalogPage() {
               placeholder="批量变更说明（选填）"
               className="w-full px-3 py-2 text-xs rounded-lg border border-slate-300"
             />
+            {modalError && (
+              <p
+                role="alert"
+                className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700"
+              >
+                {modalError}
+              </p>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setBatchModalOpen(false)}
+                onClick={closeBatchModal}
                 className="px-4 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-700 cursor-pointer"
               >
                 取消

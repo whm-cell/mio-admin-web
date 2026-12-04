@@ -4,6 +4,7 @@ import type {
   AdminCatalogSummary,
   AdminModelItem,
   AdminOneLinkSsoView,
+  AdminPlatformDefaultItem,
   Category,
   CompleteOneLinkPayload,
   CompleteOneLinkResponse,
@@ -24,6 +25,7 @@ import type {
   MonitoringWindow,
   OneLinkAuthIntent,
   OneLinkPendingCandidate,
+  PlatformDefaultUsage,
   ProbeStatus,
   RegisterOneLinkSsoResponse,
   RouteRevisionRecord,
@@ -57,6 +59,11 @@ export const CODE_LABELS: Record<string, string> = {
   ADMIN_INPUT_INVALID: '输入参数格式不符合要求',
   MODEL_ALREADY_EXISTS: '该模型 ID 已存在于平台模型主表中',
   MODEL_NOT_FOUND: '未在平台模型主表中找到目标模型',
+  PLATFORM_DEFAULT_IN_USE: '该模型正作为平台默认模型使用，请先在顶部切换或清空平台默认后再操作',
+  MODEL_CONTEXT_WINDOW_REQUIRED: '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
+  MODEL_HIDDEN: '模型已隐藏，请先开启白名单可见后再设为平台默认',
+  MODEL_ROUTE_DISABLED: '该用途路由已停用，请先启用路由后再设为平台默认',
+  ADAPTER_PENDING: '该用途路由尚未就绪，暂不能设为平台默认',
   TEMPLATE_KEY_TAKEN: '模板唯一标识 (templateKey) 已存在',
   TEMPLATE_NOT_FOUND: '未找到目标快捷模板',
   PROBE_KEY_REQUIRED: '请输入 OneLink API Key，或先保存一把常用探测 Key',
@@ -205,10 +212,18 @@ export const adminApi = {
       if (v) search.set(k, v);
     }
     const qs = search.toString();
-    return request<{ summary: AdminCatalogSummary; items: AdminModelItem[] }>(
-      `/models${qs ? `?${qs}` : ''}`,
-    );
+    return request<{
+      summary: AdminCatalogSummary;
+      items: AdminModelItem[];
+      platformDefaults: AdminPlatformDefaultItem[];
+    }>(`/models${qs ? `?${qs}` : ''}`);
   },
+
+  setPlatformDefault: (usage: PlatformDefaultUsage, rawModelId: string | null) =>
+    request<{ platformDefaults: AdminPlatformDefaultItem[] }>('/models/defaults', {
+      method: 'PUT',
+      body: JSON.stringify({ usage, rawModelId }),
+    }),
 
   createModel: (payload: {
     rawModelId: string;
