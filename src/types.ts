@@ -80,7 +80,7 @@ export interface AdminModelItem {
   videoRoute: Record<string, unknown> | null;
   chatRouteMeta: RouteMeta | null;
   imageRouteMeta: RouteMeta | null;
-  videoRouteMeta: RouteMeta | null;
+  videoRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
   createdAt: string;
   updatedAt: string;
 }

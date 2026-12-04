@@ -97,6 +97,18 @@ describe('platform default eligibility', () => {
     expect(isPlatformDefaultCandidate(configured, 'image')).toBe(false);
     expect(isPlatformDefaultCandidate(configured, 'video')).toBe(true);
     expect(
+      isPlatformDefaultCandidate(
+        { ...configured, videoRouteMeta: { ...enabledRoute, runtimeAvailable: true } },
+        'video',
+      ),
+    ).toBe(true);
+    expect(
+      isPlatformDefaultCandidate(
+        { ...configured, videoRouteMeta: { ...enabledRoute, runtimeAvailable: false } },
+        'video',
+      ),
+    ).toBe(false);
+    expect(
       isPlatformDefaultCandidate({ ...configured, imageRouteMeta: enabledRoute }, 'image'),
     ).toBe(true);
     expect(isPlatformDefaultCandidate({ ...configured, videoRouteMeta: null }, 'video')).toBe(
@@ -124,7 +136,12 @@ describe('PlatformDefaultsCard', () => {
             chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
           }),
           makeModel('sample-image', { imageRouteMeta: enabledRoute }),
-          makeModel('sample-video', { videoRouteMeta: enabledRoute }),
+          makeModel('sample-video', {
+            videoRouteMeta: { ...enabledRoute, runtimeAvailable: true },
+          }),
+          makeModel('veo-3.1', {
+            videoRouteMeta: { ...enabledRoute, driver: 'veo-videos', runtimeAvailable: false },
+          }),
           makeModel('sample-unconfigured', { chatRouteMeta: enabledRoute }),
         ],
         platformDefaults: [videoDefault],
@@ -146,6 +163,7 @@ describe('PlatformDefaultsCard', () => {
       'value="sample-video"',
     );
     expect(html).not.toContain('sample-unconfigured');
+    expect(html).not.toContain('veo-3.1');
   });
 
   it('styles the three usages and shows update metadata only for configured defaults', () => {
@@ -252,5 +270,16 @@ describe('platform defaults in catalog rows', () => {
     expect(actions).toContain('设为默认 · 图片');
     expect(actions).not.toContain('设为默认 · 视频');
     expect(actions).not.toContain('设为默认 · 对话');
+
+    const pendingVideoActions = renderToStaticMarkup(
+      createElement(PlatformDefaultActions, {
+        item: { ...item, videoRouteMeta: { ...enabledRoute, runtimeAvailable: false } },
+        platformDefaults: [],
+        saving: false,
+        onChange: async () => true,
+      }),
+    );
+    expect(pendingVideoActions).toContain('设为默认 · 图片');
+    expect(pendingVideoActions).not.toContain('设为默认 · 视频');
   });
 });

@@ -13,7 +13,8 @@ export function isPlatformDefaultCandidate(item: AdminModelItem, usage: Platform
   return (
     item.policy.userVisible &&
     item[`${usage}RouteMeta`]?.enabled === true &&
-    (usage !== 'chat' || readChatContextWindow(item.chatRoute) !== null)
+    (usage !== 'chat' || readChatContextWindow(item.chatRoute) !== null) &&
+    (usage !== 'video' || item.videoRouteMeta?.runtimeAvailable !== false)
   );
 }
 
