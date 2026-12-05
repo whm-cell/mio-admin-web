@@ -191,6 +191,85 @@ const published = () => json({ total: 1, inserted: 0, updated: 1, unchanged: 0 }
 describe('model catalog administration', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each([
+    ['retains the supplier suggestion', undefined, 'chat'],
+    ['explicitly leaves the model unclassified', '', null],
+    ['sets a different category', 'image', 'image'],
+  ] as const)(
+    'imports the selected category when the administrator %s',
+    async (_, selection, expected) => {
+      const requests = mockRequests({
+        'POST /models/import': () => json({ imported: 1, updated: 0, skipped: 0 }),
+      });
+      const view = await mountPage();
+      fire(button(view(), '从探测缓存勾选导入'), 'onClick');
+      const importDialog = () => dialog(view(), 'model-import-title');
+      const picker = () => element(importDialog(), (node) => node.type === 'select');
+      await vi.waitFor(() => expect(picker().props.value).toBe(candidate.suggestedCategory));
+      if (selection !== undefined) {
+        fire(picker(), 'onChange', { target: { value: selection } });
+        expect(picker().props.value).toBe(selection);
+      }
+      fire(button(importDialog(), '确认导入已勾选模型 (1)'), 'onClick');
+
+      await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain('已导入 1 个模型'));
+      expect(requests.writes()).toEqual([
+        {
+          path: '/api/v1/admin/models/import',
+          method: 'POST',
+          body: {
+            items: [
+              {
+                rawModelId: candidate.rawModelId,
+                vendorLabel: candidate.suggestedVendor,
+                category: expected,
+                supplierMetadata: candidate.supplierMetadata,
+              },
+            ],
+          },
+        },
+      ]);
+    },
+  );
+
+  it('shows the server-reported image runtime blocker in its catalog row and excludes it from choices', async () => {
+    const requests = mockRequests();
+    const imageMeta = {
+      enabled: true,
+      declarationVersion: 1,
+      driver: 'fixture-image-driver',
+      vendor: 'fixture-vendor',
+      updatedAt: timestamp,
+    };
+    const waiting = {
+      ...model,
+      rawModelId: 'fixture/image-waiting',
+      category: 'image',
+      chatRoute: null,
+      chatRouteMeta: null,
+      imageRoute: { driver: imageMeta.driver, paramSpec: { requiresAsync: true } },
+      imageRouteMeta: { ...imageMeta, runtimeAvailable: false },
+    } satisfies AdminModelItem;
+    const compatible = {
+      ...waiting,
+      rawModelId: 'fixture/image-compatible',
+      imageRouteMeta: imageMeta,
+    };
+    requests.reads.full = () => catalog([model, waiting, compatible]);
+    const view = await mountPage();
+    const waitingRow = element(
+      view(),
+      (node) => node.type === 'tr' && textContent(node.props.children).includes(waiting.rawModelId),
+    );
+    const rowHtml = renderToStaticMarkup(waitingRow);
+    expect(rowHtml).toContain('图片默认不可用：图片路由运行未就绪（含异步生图）');
+    expect(rowHtml).not.toContain('设为默认 · 图片');
+    const html = renderToStaticMarkup(view());
+    const imageChoices = html.match(/aria-label="图片默认模型"[^>]*>(.*?)<\/select>/)?.[1];
+    expect(imageChoices).toContain(compatible.rawModelId);
+    expect(imageChoices).not.toContain(waiting.rawModelId);
+  });
+
   it('renders an import failure in the selected-candidates dialog and imports hidden on success', async () => {
     let acceptImport = false;
     const requests = mockRequests({

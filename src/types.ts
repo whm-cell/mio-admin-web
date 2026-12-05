@@ -99,7 +99,7 @@ export interface AdminModelItem {
   videoRoute: Record<string, unknown> | null;
   audioRoutes: readonly AudioRouteView[];
   chatRouteMeta: RouteMeta | null;
-  imageRouteMeta: RouteMeta | null;
+  imageRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
   videoRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
   createdAt: string;
   updatedAt: string;

@@ -9,13 +9,26 @@ const PLATFORM_DEFAULT_USAGES: readonly { usage: PlatformDefaultUsage; label: st
   { usage: 'video', label: '视频' },
 ];
 
+const HIDDEN_MODEL_REASON = '模型已隐藏，尚未上架';
+
+function platformDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsage): string | null {
+  if (!item.policy.userVisible) return HIDDEN_MODEL_REASON;
+  const route = item[`${usage}RouteMeta`];
+  if (route?.enabled !== true) return route ? '路由未启用' : '尚未配置路由';
+  if (usage === 'chat' && readChatContextWindow(item.chatRoute) === null) {
+    return '缺少 contextWindow';
+  }
+  if (usage === 'image' && item.imageRouteMeta?.runtimeAvailable === false) {
+    return '图片路由运行未就绪（含异步生图）';
+  }
+  if (usage === 'video' && item.videoRouteMeta?.runtimeAvailable === false) {
+    return '视频运行未就绪';
+  }
+  return null;
+}
+
 export function isPlatformDefaultCandidate(item: AdminModelItem, usage: PlatformDefaultUsage) {
-  return (
-    item.policy.userVisible &&
-    item[`${usage}RouteMeta`]?.enabled === true &&
-    (usage !== 'chat' || readChatContextWindow(item.chatRoute) !== null) &&
-    (usage !== 'video' || item.videoRouteMeta?.runtimeAvailable !== false)
-  );
+  return platformDefaultBlocker(item, usage) === null;
 }
 
 type ChangeDefault = (usage: PlatformDefaultUsage, rawModelId: string | null) => Promise<boolean>;
@@ -46,28 +59,54 @@ export function PlatformDefaultActions({
   saving,
   onChange,
 }: PlatformDefaultRowProps & { saving: boolean; onChange: ChangeDefault }) {
-  if (!platformDefaults) return null;
-  const availableUsages = PLATFORM_DEFAULT_USAGES.filter(
-    ({ usage }) =>
-      isPlatformDefaultCandidate(item, usage) &&
+  const usageStates = PLATFORM_DEFAULT_USAGES.map(({ usage, label }) => ({
+    usage,
+    label,
+    blocker: platformDefaultBlocker(item, usage),
+  }));
+  const availableUsages = usageStates.filter(
+    ({ usage, blocker }) =>
+      blocker === null &&
+      platformDefaults &&
       !platformDefaults.some(
         (entry) => entry.usage === usage && entry.rawModelId === item.rawModelId,
       ),
   );
-  if (availableUsages.length === 0) return null;
+  const relevantUsages = usageStates.filter(
+    ({ usage }) => item.category === usage || item[`${usage}RouteMeta`],
+  );
+  const modelBlocker =
+    usageStates.find(({ blocker }) => blocker === HIDDEN_MODEL_REASON)?.blocker ??
+    (relevantUsages.length === 0 ? '没有适用的已启用路由' : null);
+  const blockedUsages = modelBlocker
+    ? []
+    : relevantUsages.filter(({ blocker }) => blocker !== null);
+  if (availableUsages.length === 0 && !modelBlocker && blockedUsages.length === 0) return null;
 
   return (
-    <div className="mt-1.5 flex flex-wrap justify-end gap-1.5">
-      {availableUsages.map(({ usage, label }) => (
-        <button
-          key={usage}
-          type="button"
-          disabled={saving}
-          onClick={() => void onChange(usage, item.rawModelId)}
-          className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 enabled:cursor-pointer"
-        >
-          设为默认 · {label}
-        </button>
+    <div className="mt-1.5 space-y-1.5">
+      {availableUsages.length > 0 && (
+        <div className="flex flex-wrap justify-end gap-1.5">
+          {availableUsages.map(({ usage, label }) => (
+            <button
+              key={usage}
+              type="button"
+              disabled={saving}
+              onClick={() => void onChange(usage, item.rawModelId)}
+              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 enabled:cursor-pointer"
+            >
+              设为默认 · {label}
+            </button>
+          ))}
+        </div>
+      )}
+      {modelBlocker && (
+        <p className="text-[11px] text-slate-600">不能设为平台默认：{modelBlocker}</p>
+      )}
+      {blockedUsages.map(({ usage, label, blocker }) => (
+        <p key={usage} className="text-[11px] text-slate-600">
+          {label}默认不可用：{blocker}
+        </p>
       ))}
     </div>
   );

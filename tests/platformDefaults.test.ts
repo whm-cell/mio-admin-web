@@ -64,6 +64,31 @@ function makeModel(rawModelId: string, overrides: Partial<AdminModelItem> = {}):
 }
 
 describe('platform default eligibility', () => {
+  it.each([
+    [undefined, true],
+    [true, true],
+    [false, false],
+  ] as const)(
+    'uses the server image runtime flag %s without inferring readiness from the route body',
+    (runtimeAvailable, eligible) => {
+      const item = makeModel('sample-image', {
+        category: 'voice',
+        imageRoute: { paramSpec: { requiresAsync: true } },
+        imageRouteMeta: {
+          ...enabledRoute,
+          ...(runtimeAvailable === undefined ? {} : { runtimeAvailable }),
+        },
+      });
+      expect(isPlatformDefaultCandidate(item, 'image')).toBe(eligible);
+      expect(
+        isPlatformDefaultCandidate(
+          { ...item, imageRouteMeta: { ...enabledRoute, enabled: false, runtimeAvailable: true } },
+          'image',
+        ),
+      ).toBe(false);
+    },
+  );
+
   it('requires the enabled chat route to declare a valid context window', () => {
     const configured = makeModel('sample-chat', {
       chatRouteMeta: enabledRoute,
@@ -136,6 +161,13 @@ describe('PlatformDefaultsCard', () => {
             chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
           }),
           makeModel('sample-image', { imageRouteMeta: enabledRoute }),
+          makeModel('sample-image-ready', {
+            category: 'voice',
+            imageRouteMeta: { ...enabledRoute, runtimeAvailable: true },
+          }),
+          makeModel('sample-image-waiting', {
+            imageRouteMeta: { ...enabledRoute, runtimeAvailable: false },
+          }),
           makeModel('sample-video', {
             videoRouteMeta: { ...enabledRoute, runtimeAvailable: true },
           }),
@@ -143,6 +175,20 @@ describe('PlatformDefaultsCard', () => {
             videoRouteMeta: { ...enabledRoute, driver: 'veo-videos', runtimeAvailable: false },
           }),
           makeModel('sample-unconfigured', { chatRouteMeta: enabledRoute }),
+          makeModel('sample-voice', {
+            category: 'voice',
+            audioRoutes: [
+              {
+                operation: 'audio.tts',
+                route: {},
+                enabled: true,
+                declarationVersion: 1,
+                verifiedUserCount: 0,
+                updatedAt: timestamp,
+              },
+            ],
+          }),
+          makeModel('sample-music', { category: 'music' }),
         ],
         platformDefaults: [videoDefault],
         candidatesError: null,
@@ -156,14 +202,18 @@ describe('PlatformDefaultsCard', () => {
     expect(html.match(/aria-label="对话默认模型"[^>]*>(.*?)<\/select>/)?.[1]).toContain(
       'value="sample-chat"',
     );
-    expect(html.match(/aria-label="图片默认模型"[^>]*>(.*?)<\/select>/)?.[1]).toContain(
-      'value="sample-image"',
-    );
+    const imageChoices = html.match(/aria-label="图片默认模型"[^>]*>(.*?)<\/select>/)?.[1];
+    expect(imageChoices).toContain('value="sample-image"');
+    expect(imageChoices).toContain('value="sample-image-ready"');
+    expect(imageChoices).not.toContain('sample-image-waiting');
     expect(html.match(/aria-label="视频默认模型"[^>]*>(.*?)<\/select>/)?.[1]).toContain(
       'value="sample-video"',
     );
     expect(html).not.toContain('sample-unconfigured');
     expect(html).not.toContain('veo-3.1');
+    expect(html).not.toContain('sample-voice');
+    expect(html).not.toContain('sample-music');
+    expect(html.match(/<select /g)).toHaveLength(3);
   });
 
   it('styles the three usages and shows update metadata only for configured defaults', () => {
@@ -250,6 +300,17 @@ describe('PlatformDefaultsCard', () => {
 });
 
 describe('platform defaults in catalog rows', () => {
+  function renderActions(item: AdminModelItem) {
+    return renderToStaticMarkup(
+      createElement(PlatformDefaultActions, {
+        item,
+        platformDefaults: [],
+        saving: false,
+        onChange: async () => true,
+      }),
+    );
+  }
+
   it('shows a badge for the current usage and a shortcut for each other eligible usage', () => {
     const item = makeModel('sample-video', {
       imageRouteMeta: enabledRoute,
@@ -281,5 +342,53 @@ describe('platform defaults in catalog rows', () => {
     );
     expect(pendingVideoActions).toContain('设为默认 · 图片');
     expect(pendingVideoActions).not.toContain('设为默认 · 视频');
+  });
+
+  it('shows the hidden reason once instead of listing every usage', () => {
+    const item = makeModel('sample-hidden', {
+      imageRouteMeta: { ...enabledRoute, runtimeAvailable: false },
+      videoRouteMeta: enabledRoute,
+    });
+    const html = renderActions({ ...item, policy: { ...item.policy, userVisible: false } });
+    expect(html).toContain('不能设为平台默认：模型已隐藏，尚未上架');
+    expect(html.match(/模型已隐藏/g)).toHaveLength(1);
+    expect(html).not.toContain('默认不可用');
+    expect(html).not.toContain('设为默认 ·');
+  });
+
+  it('shows distinct reasons for missing and disabled routes without listing unrelated usages', () => {
+    const missing = renderActions(makeModel('sample-missing', { category: 'image' }));
+    expect(missing).toContain('图片默认不可用：尚未配置路由');
+    expect(missing).not.toContain('对话默认不可用');
+    expect(missing).not.toContain('视频默认不可用');
+
+    const disabled = renderActions(
+      makeModel('sample-disabled', { videoRouteMeta: { ...enabledRoute, enabled: false } }),
+    );
+    expect(disabled).toContain('视频默认不可用：路由未启用');
+    const unrouted = renderActions(makeModel('sample-unclassified', { category: null }));
+    expect(unrouted).toContain('不能设为平台默认：没有适用的已启用路由');
+  });
+
+  it('shows all actual runtime gaps while keeping qualifying cross-category usages available', () => {
+    const item = makeModel('sample-multi-usage', {
+      category: 'music',
+      chatRoute: { capabilityMetadata: { contextWindow: 0 } },
+      chatRouteMeta: enabledRoute,
+      imageRoute: { paramSpec: { requiresAsync: false } },
+      imageRouteMeta: { ...enabledRoute, runtimeAvailable: false },
+      videoRouteMeta: { ...enabledRoute, runtimeAvailable: false },
+    });
+    const blocked = renderActions(item);
+    expect(blocked).toContain('对话默认不可用：缺少 contextWindow');
+    expect(blocked).toContain('图片默认不可用：图片路由运行未就绪（含异步生图）');
+    expect(blocked).toContain('视频默认不可用：视频运行未就绪');
+    expect(blocked).not.toContain('设为默认 ·');
+
+    const imageReady = renderActions({ ...item, imageRouteMeta: { ...enabledRoute } });
+    expect(imageReady).toContain('设为默认 · 图片');
+    expect(imageReady).not.toContain('图片默认不可用');
+    expect(imageReady).not.toContain('设为默认 · 音乐');
+    expect(imageReady).not.toContain('设为默认 · 语音');
   });
 });
