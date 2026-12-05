@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CatalogRow,
   getRowDefaultState,
   isPlatformDefaultCandidate,
   PlatformDefaultBadges,
@@ -417,6 +418,40 @@ describe('PlatformDefaultsCard', () => {
 });
 
 describe('platform defaults in catalog rows', () => {
+  it.each([
+    [393216, '393216'],
+    [Number.MAX_SAFE_INTEGER, '9007199254740991'],
+    [undefined, '未配置(默认1024)'],
+  ] as const)(
+    'shows the declared chat budget or identifies it as unconfigured (%s)',
+    (budget, text) => {
+      const item = makeModel('sample-chat', {
+        category: 'chat',
+        chatRouteMeta: enabledRoute,
+        chatRoute: {
+          capabilityMetadata: budget === undefined ? {} : { maxOutputTokens: budget },
+        },
+      });
+      const html = renderToStaticMarkup(
+        createElement(CatalogRow, {
+          item,
+          platformDefaults: [],
+          savingDefault: false,
+          visibilityPending: false,
+          selected: undefined,
+          selectionDisabled: false,
+          onSelect: vi.fn(),
+          onEdit: vi.fn(),
+          onDelete: vi.fn(),
+          onVisibility: vi.fn(),
+          onDefaultChange: async () => true,
+        }),
+      );
+      expect(html).toContain(` · maxTokens=${text} · `);
+      expect(html).not.toContain('maxTokens=1024');
+    },
+  );
+
   it('marks a current usage and offers only other eligible usages', () => {
     const item = makeModel('sample-video', {
       imageRouteMeta: enabledRoute,

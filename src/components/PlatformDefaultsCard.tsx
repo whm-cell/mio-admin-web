@@ -327,6 +327,7 @@ function routeSummaries(item: AdminModelItem): RouteSummary[] {
   if (item.chatRouteMeta) {
     const context = readChatContextWindow(item.chatRoute);
     const capability = item.chatRoute?.capabilityMetadata as Record<string, unknown> | undefined;
+    const tokenBudget = capability?.maxOutputTokens ?? '未配置(默认1024)';
     const input = Array.isArray(capability?.inputModalities)
       ? capability.inputModalities.join('+')
       : 'text';
@@ -337,7 +338,7 @@ function routeSummaries(item: AdminModelItem): RouteSummary[] {
       meta: item.chatRouteMeta,
       details: [
         item.chatRouteMeta.driver,
-        `maxTokens=${Number(capability?.maxOutputTokens ?? 1024)}`,
+        `maxTokens=${String(tokenBudget)}`,
         compact && `ctx=${compact}`,
         `输入=${input}`,
       ]

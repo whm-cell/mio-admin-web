@@ -987,6 +987,44 @@ describe('model catalog administration', () => {
     ]);
   });
 
+  it('publishes a chat output budget of 393216 through the catalog drawer', async () => {
+    const currentRoute = { ...model.chatRoute, capabilityMetadata: { inputModalities: ['text'] } };
+    const updatedRoute = {
+      ...currentRoute,
+      capabilityMetadata: { ...currentRoute.capabilityMetadata, maxOutputTokens: 393216 },
+    };
+    let chatRoute = currentRoute;
+    const requests = mockRequests({
+      'POST /routes': () => {
+        chatRoute = updatedRoute;
+        return published();
+      },
+    });
+    requests.reads.full = () => catalog([{ ...model, chatRoute }]);
+    const view = await mountPage();
+    fire(button(row(view(), modelId), '编辑'), 'onClick');
+    const drawer = componentView(view, RouteEditorDrawer);
+    const budget = () =>
+      element(
+        drawer(),
+        (node) => node.type === 'input' && node.props.id === 'route-chat-max-output-tokens',
+      );
+    expect(budget().props.value).toBe('');
+    expect(budget().props.max).toBeUndefined();
+    fire(budget(), 'onChange', { target: { value: '393216' } });
+    expect(textContent(drawer())).not.toContain('填写时请以模型实际规格为准');
+    fire(button(drawer(), '预览差异并发布路由'), 'onClick');
+    expect(requests.writes()).toEqual([]);
+    fire(button(drawer(), '确认发布并写入版本历史'), 'onClick');
+    await vi.waitFor(() => {
+      expect(allElements(view()).some((node) => node.type === RouteEditorDrawer)).toBe(false);
+      expect(renderToStaticMarkup(row(view(), modelId))).toContain('maxTokens=393216');
+    });
+    expect(requests.writes()).toEqual([
+      { path: '/api/v1/admin/routes', method: 'POST', body: { route: updatedRoute } },
+    ]);
+  });
+
   it('reports the route-required conflict on quick visibility changes before any refresh', async () => {
     const requests = mockRequests({
       'PATCH /models': () => json({ error: { code: 'MODEL_ROUTE_REQUIRED' } }, 409),
