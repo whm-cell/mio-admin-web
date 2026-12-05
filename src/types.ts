@@ -1,5 +1,16 @@
 export type Category = 'chat' | 'image' | 'video' | 'voice' | 'music';
 
+export const PROVIDER_OPERATIONS = [
+  'chat',
+  'image.generate',
+  'video.generate',
+  'audio.voices.list',
+  'audio.tts',
+  'audio.clone',
+] as const;
+
+export type ProviderOperation = (typeof PROVIDER_OPERATIONS)[number];
+
 export interface AdminAccount {
   id: string;
   username: string;
@@ -58,6 +69,15 @@ export interface RouteMeta {
   updatedAt: string;
 }
 
+export interface AudioRouteView {
+  readonly operation: Extract<ProviderOperation, `audio.${string}`>;
+  readonly route: Record<string, unknown>;
+  readonly enabled: boolean;
+  readonly declarationVersion: number;
+  readonly verifiedUserCount: number;
+  readonly updatedAt: string;
+}
+
 export interface AdminModelItem {
   rawModelId: string;
   displayLabel: string | null;
@@ -77,6 +97,7 @@ export interface AdminModelItem {
   chatRoute: Record<string, unknown> | null;
   imageRoute: Record<string, unknown> | null;
   videoRoute: Record<string, unknown> | null;
+  audioRoutes: readonly AudioRouteView[];
   chatRouteMeta: RouteMeta | null;
   imageRouteMeta: RouteMeta | null;
   videoRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
@@ -117,7 +138,7 @@ export interface RouteTemplateItem {
   templateKey: string;
   label: string;
   description: string;
-  operation: 'chat' | 'image.generate';
+  operation: ProviderOperation;
   vendor: string;
   driver: string;
   routeTemplate: Record<string, unknown>;
@@ -132,6 +153,8 @@ export interface TemplatesListResponse {
   drivers: {
     chat: string[];
     image: string[];
+    video: string[];
+    audio: string[];
   };
   categories: Category[];
   items: RouteTemplateItem[];
@@ -343,7 +366,7 @@ export interface RouteRevisionRecord {
   id: string;
   provider_type: 'onelink';
   raw_model_id: string;
-  operation: 'chat' | 'image.generate';
+  operation: ProviderOperation;
   declaration_version: number;
   action: 'create' | 'update' | 'enable' | 'disable' | 'delete' | 'rollback' | 'cli-import';
   actor_type: 'admin' | 'cli';

@@ -24,6 +24,7 @@ import type {
   PlatformDefaultUsage,
   ProbeStatus,
   RouteTemplateItem,
+  TemplatesListResponse,
 } from '../types';
 import { RouteEditorDrawer } from './RouteEditorDrawer';
 import { BatchChatContextModal } from './BatchChatContextModal';
@@ -33,6 +34,7 @@ import {
   PlatformDefaultActions,
 } from './PlatformDefaultsCard';
 import { createModelCatalogReader } from './modelCatalogReads';
+import { OPERATION_LABELS } from './providerOperations';
 import type { ModelCatalogFilters } from './modelCatalogReads';
 import {
   formatContextWindowTokens,
@@ -96,11 +98,13 @@ export function ModelCatalogPage() {
   const [items, setItems] = useState<AdminModelItem[]>([]);
   const [fullItems, setFullItems] = useState<AdminModelItem[] | null>(null);
   const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
+  const [fullCatalogPending, setFullCatalogPending] = useState(true);
   const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
   const [catalogReader] = useState(() =>
     createModelCatalogReader({
       onFullItems: setFullItems,
       onFullError: setFullCatalogError,
+      onFullPending: setFullCatalogPending,
       onDefaults: setPlatformDefaults,
     }),
   );
@@ -108,9 +112,11 @@ export function ModelCatalogPage() {
   const [defaultError, setDefaultError] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeStatus | null>(null);
   const [templates, setTemplates] = useState<RouteTemplateItem[]>([]);
-  const [drivers, setDrivers] = useState<{ chat: string[]; image: string[] }>({
+  const [drivers, setDrivers] = useState<TemplatesListResponse['drivers']>({
     chat: [],
     image: [],
+    video: [],
+    audio: [],
   });
   const [categories, setCategories] = useState<Category[]>([
     'chat',
@@ -177,21 +183,17 @@ export function ModelCatalogPage() {
   // Editor drawer & batch JSON modal
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
-  const [batchJsonText, setBatchJsonText] = useState('');
+  const [batchJsonDraft, setBatchJsonDraft] = useState<string | null>(null);
   const [batchSummary, setBatchSummary] = useState('');
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const modalVersion = useRef(0);
 
   const loadTemplatesOnly = useCallback(async () => {
-    try {
-      const tplRes = await adminApi.listTemplates();
-      setTemplates(tplRes.items);
-      setDrivers(tplRes.drivers);
-      setCategories(tplRes.categories);
-    } catch {
-      // Handled in main load
-    }
+    const tplRes = await adminApi.listTemplates();
+    setTemplates(tplRes.items);
+    setDrivers(tplRes.drivers);
+    setCategories(tplRes.categories);
   }, []);
 
   const loadData = useCallback(
@@ -510,6 +512,21 @@ export function ModelCatalogPage() {
     return true;
   };
 
+  const exportItems = fullCatalogPending || fullCatalogError !== null ? null : fullItems;
+  const exportedRoutesJson = useMemo(() => {
+    if (!batchModalOpen || exportItems === null) return '';
+    const routes = exportItems.flatMap((item) =>
+      [
+        item.chatRoute,
+        item.imageRoute,
+        item.videoRoute,
+        ...item.audioRoutes.map(({ route }) => route),
+      ].filter((route) => route !== null),
+    );
+    return JSON.stringify(routes, null, 2);
+  }, [batchModalOpen, exportItems]);
+  const batchJsonText = batchJsonDraft ?? exportedRoutesJson;
+
   const handleBatchImport = async () => {
     if (batchSubmitting) return;
     const version = modalVersion.current;
@@ -551,12 +568,8 @@ export function ModelCatalogPage() {
     setBatchModalOpen(false);
   };
 
-  const openExportRoutes = () => {
-    const exported = items.flatMap((i) => [
-      ...(i.chatRoute ? [i.chatRoute] : []),
-      ...(i.imageRoute ? [i.imageRoute] : []),
-    ]);
-    setBatchJsonText(JSON.stringify(exported, null, 2));
+  const openBatchRoutes = () => {
+    setBatchJsonDraft(null);
     setBatchSummary('');
     modalVersion.current += 1;
     setModalError(null);
@@ -661,7 +674,7 @@ export function ModelCatalogPage() {
             ) : null}
             <button
               type="button"
-              onClick={openExportRoutes}
+              onClick={openBatchRoutes}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
             >
               <FileJson className="h-3.5 w-3.5" /> 批量导入/导出路由
@@ -940,7 +953,12 @@ export function ModelCatalogPage() {
                 </tr>
               ) : (
                 displayedItems.map((item) => {
-                  const routeMetas = [item.chatRouteMeta, item.imageRouteMeta, item.videoRouteMeta];
+                  const routeMetas = [
+                    item.chatRouteMeta,
+                    item.imageRouteMeta,
+                    item.videoRouteMeta,
+                    ...item.audioRoutes,
+                  ];
                   const hasEnabled = routeMetas.some((route) => route?.enabled);
                   const hasAnyRoute = routeMetas.some(Boolean);
                   const effectiveDesc =
@@ -1079,10 +1097,38 @@ export function ModelCatalogPage() {
                                 </div>
                               </div>
                             )}
+                            {item.audioRoutes.map(
+                              ({
+                                operation,
+                                route,
+                                enabled,
+                                declarationVersion,
+                                verifiedUserCount,
+                              }) => (
+                                <div key={operation}>
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${
+                                      enabled
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {OPERATION_LABELS[operation]} v{declarationVersion} ·{' '}
+                                    {enabled ? '已启用' : '已停用'}
+                                  </span>
+                                  <div className="text-slate-700 mt-1 leading-relaxed">
+                                    {String(route.driver)} · {String(route.submitPath)} ·{' '}
+                                    {verifiedUserCount} 账号实测
+                                  </div>
+                                </div>
+                              ),
+                            )}
                           </>
                         ) : (
                           <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium">
-                            待配置平台路由 (ADAPTER_PENDING)
+                            {item.category === 'music'
+                              ? '音乐生成未接入'
+                              : '待配置平台路由 (ADAPTER_PENDING)'}
                           </span>
                         )}
 
@@ -1117,7 +1163,11 @@ export function ModelCatalogPage() {
                           {item.userDiscoveredCount} 账号发现 ·{' '}
                           {item.userVerifiedChatCount +
                             item.userVerifiedImageCount +
-                            item.userVerifiedVideoCount}{' '}
+                            item.userVerifiedVideoCount +
+                            item.audioRoutes.reduce(
+                              (total, route) => total + route.verifiedUserCount,
+                              0,
+                            )}{' '}
                           账号实测
                         </div>
                       </td>
@@ -1594,14 +1644,26 @@ export function ModelCatalogPage() {
                 关闭
               </button>
             </div>
-            <p className="text-xs text-slate-500">
-              默认展示当前全部已配置路由的规范化
-              JSON，可直接复制备份，或粘贴新路由数组一键校验发布（单批最多 500 条）。
-            </p>
+            {exportItems === null ? (
+              <p
+                role={fullCatalogError === null ? 'status' : 'alert'}
+                className="text-xs text-amber-800"
+              >
+                {fullCatalogError === null
+                  ? '正在加载完整目录，暂无法导出。仍可粘贴待导入的路由。'
+                  : `完整目录加载失败（${fullCatalogError}），暂无法导出。请刷新目录后重试。`}
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                默认展示当前全部已配置路由的规范化
+                JSON，可直接复制备份，或粘贴新路由数组一键校验发布（单批最多 500 条）。
+              </p>
+            )}
             <textarea
+              aria-label="批量模型路由 JSON"
               rows={14}
               value={batchJsonText}
-              onChange={(e) => setBatchJsonText(e.target.value)}
+              onChange={(e) => setBatchJsonDraft(e.target.value)}
               className="w-full font-mono text-xs p-3.5 rounded-xl bg-slate-950 text-slate-100 border border-slate-800 outline-none"
             />
             <input
@@ -1671,7 +1733,7 @@ export function ModelCatalogPage() {
           catalogRefreshAlert={catalogRefreshAlert}
           onClose={() => setEditingModelId(null)}
           onSaved={() => void loadData('write')}
-          onTemplateSaved={() => void loadTemplatesOnly()}
+          onTemplateSaved={loadTemplatesOnly}
         />
       )}
     </div>

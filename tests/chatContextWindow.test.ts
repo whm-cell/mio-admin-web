@@ -51,6 +51,7 @@ function makeModel(overrides: Partial<AdminModelItem> = {}): AdminModelItem {
     },
     imageRoute: null,
     videoRoute: null,
+    audioRoutes: [],
     chatRouteMeta: {
       enabled: true,
       declarationVersion: 1,

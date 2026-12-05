@@ -54,6 +54,7 @@ function imageModel(rawModelId: string): Catalog['items'][number] {
     chatRoute: null,
     imageRoute: { driver: 'fixture-image-driver' },
     videoRoute: null,
+    audioRoutes: [],
     chatRouteMeta: null,
     imageRouteMeta: {
       enabled: true,
@@ -81,9 +82,10 @@ function deferredCatalog() {
 function setupReader() {
   const onFullItems = vi.fn();
   const onFullError = vi.fn();
+  const onFullPending = vi.fn();
   const onDefaults = vi.fn();
-  const reader = createModelCatalogReader({ onFullItems, onFullError, onDefaults });
-  return { reader, onFullItems, onFullError, onDefaults };
+  const reader = createModelCatalogReader({ onFullItems, onFullError, onFullPending, onDefaults });
+  return { reader, onFullItems, onFullError, onFullPending, onDefaults };
 }
 
 describe('model catalog reads', () => {
@@ -130,10 +132,11 @@ describe('model catalog reads', () => {
       .mockReturnValueOnce(initial.promise)
       .mockResolvedValueOnce(filtered)
       .mockReturnValueOnce(refreshed.promise);
-    const { reader, onFullItems, onDefaults } = setupReader();
+    const { reader, onFullItems, onFullPending, onDefaults } = setupReader();
 
     const first = reader.read({}, false);
     await expect(reader.read({ q: newModel.rawModelId }, false).catalog).resolves.toBe(filtered);
+    expect(onFullPending.mock.calls).toEqual([[true]]);
     expect(onDefaults).toHaveBeenLastCalledWith(filtered.platformDefaults);
 
     const cleared = reader.read({}, false);
@@ -147,6 +150,7 @@ describe('model catalog reads', () => {
     expect(first.isCurrent()).toBe(false);
     expect(cleared.isCurrent()).toBe(true);
     expect(onFullItems.mock.calls).toEqual([[freshFull.items]]);
+    expect(onFullPending.mock.calls).toEqual([[true], [true], [false]]);
     expect(onDefaults).toHaveBeenLastCalledWith(freshFull.platformDefaults);
   });
 

@@ -7,12 +7,14 @@ type CatalogRequest = ReturnType<typeof adminApi.listModels>;
 interface CatalogReaderOptions {
   onFullItems: (items: AdminModelItem[]) => void;
   onFullError: (message: string | null) => void;
+  onFullPending: (pending: boolean) => void;
   onDefaults: (defaults: AdminPlatformDefaultItem[] | null) => void;
 }
 
 export function createModelCatalogReader({
   onFullItems,
   onFullError,
+  onFullPending,
   onDefaults,
 }: CatalogReaderOptions) {
   let fullRequest: CatalogRequest | null = null;
@@ -34,6 +36,7 @@ export function createModelCatalogReader({
       (!fullRequest && (!filtered || !requestedFullCatalog))
     ) {
       requestedFullCatalog = true;
+      onFullPending(true);
       onFullError(null);
       const request = adminApi.listModels();
       fullRequest = request;
@@ -42,6 +45,7 @@ export function createModelCatalogReader({
           if (fullRequest !== request) return;
           fullRequest = null;
           onFullItems(catalog.items);
+          onFullPending(false);
           if (readId > latestDefaultsRead) {
             latestDefaultsRead = readId;
             onDefaults(catalog.platformDefaults ?? null);
@@ -51,6 +55,7 @@ export function createModelCatalogReader({
           if (fullRequest !== request) return;
           fullRequest = null;
           onFullError(error instanceof Error ? error.message : '读取完整目录失败');
+          onFullPending(false);
         },
       );
     }

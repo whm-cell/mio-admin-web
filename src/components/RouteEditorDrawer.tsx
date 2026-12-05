@@ -12,87 +12,86 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
-import { adminApi } from '../api';
-import type { AdminModelItem, Category, RouteTemplateItem } from '../types';
+import { adminApi, parseRouteJson } from '../api';
+import { PROVIDER_OPERATIONS } from '../types';
+import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
 import { CHAT_CONTEXT_WINDOW_SHORTCUTS } from './chatContextWindow';
+import { OPERATION_LABELS } from './providerOperations';
 
 interface RouteEditorDrawerProps {
-  model: AdminModelItem | null;
+  model: AdminModelItem;
   templates: RouteTemplateItem[];
   drivers: { chat: string[]; image: string[] };
   categories: Category[];
   catalogRefreshAlert: ReactNode;
   onClose: () => void;
   onSaved: () => void;
-  onTemplateSaved: () => void;
+  onTemplateSaved: () => Promise<void>;
 }
 
-function fallbackEmptyRoute(
-  rawModelId: string,
-  operation: 'image.generate' | 'chat',
+type RouteDraft = ReturnType<typeof parseRouteJson>;
+
+interface EditorState {
+  operation: ProviderOperation;
+  templateId: string | null;
+  mode: 'visual' | 'json';
+  route: RouteDraft | null;
+  text: string;
+}
+
+function routeForOperation(model: AdminModelItem, operation: ProviderOperation) {
+  if (operation === 'chat') return model.chatRoute;
+  if (operation === 'image.generate') return model.imageRoute;
+  if (operation === 'video.generate') return model.videoRoute;
+  return model.audioRoutes.find((item) => item.operation === operation)?.route ?? null;
+}
+
+function preferredOperation(model: AdminModelItem): ProviderOperation {
+  if (model.category === 'video') return 'video.generate';
+  if (model.category === 'voice') return model.audioRoutes[0]?.operation ?? 'audio.tts';
+  if (model.category === 'chat' && model.chatRoute) return 'chat';
+  if (model.category === 'image' && model.imageRoute) return 'image.generate';
+  if (model.videoRoute) return 'video.generate';
+  if (model.audioRoutes[0]) return model.audioRoutes[0].operation;
+  if (model.imageRoute) return 'image.generate';
+  if (model.chatRoute || model.category === 'chat') return 'chat';
+  return 'image.generate';
+}
+
+function supportsVisualEditor(operation: ProviderOperation): boolean {
+  return operation === 'chat' || operation === 'image.generate';
+}
+
+function startingEditor(
+  model: AdminModelItem,
+  operation: ProviderOperation,
   templates: RouteTemplateItem[],
-  drivers: { chat: string[]; image: string[] },
-): Record<string, unknown> {
-  const matchedTpl = templates.find((t) => t.operation === operation);
-  if (matchedTpl) {
-    return {
-      ...structuredClone(matchedTpl.routeTemplate),
-      rawModelId,
-    };
-  }
-  if (operation === 'chat') {
-    const drv = drivers.chat[0] ?? 'openai-chat';
-    return {
-      providerType: 'onelink',
-      rawModelId,
-      operation: 'chat',
-      vendor: drv === 'anthropic-messages' ? 'anthropic' : 'openai',
-      driver: drv,
-      classification: 'chat',
-      submitPath: drv === 'anthropic-messages' ? '/v1/messages' : '/v1/chat/completions',
-      sourceKind: 'protocol-reference',
-      source: 'Admin Console',
-      sourceVersion: new Date().toISOString().slice(0, 10),
-      enabled: true,
-      capabilityMetadata: { maxOutputTokens: 4096, inputModalities: ['text'] },
-    };
-  }
-  const drv = drivers.image[0] ?? 'openai-images';
+): EditorState {
+  const baseline = routeForOperation(model, operation);
+  const template = baseline ? undefined : templates.find((item) => item.operation === operation);
+  const source = baseline ?? template?.routeTemplate;
+  const route = source
+    ? { ...structuredClone(source), rawModelId: model.rawModelId, operation }
+    : null;
   return {
-    providerType: 'onelink',
-    rawModelId,
-    operation: 'image.generate',
-    vendor: 'openai',
-    driver: drv,
-    classification: 'image',
-    submitPath: '/v1/images/generations',
-    sourceKind: 'protocol-reference',
-    source: 'Admin Console',
-    sourceVersion: new Date().toISOString().slice(0, 10),
-    enabled: true,
-    paramSpec: {
-      supportedOperations: ['generate'],
-      requiresAsync: false,
-      maxN: 1,
-      allowExplicitN: true,
-      allowedSizes: null,
-      allowCustomDimensions: false,
-      maxReferenceImages: 0,
-      allowGenerateReferences: false,
-      allowMaskPng: false,
-      allowOutpaintGeometry: false,
-      allowedQualities: [],
-      allowedBackgrounds: [],
-      allowedModerations: [],
-      allowedOutputFormats: [],
-      allowOutputCompression: false,
-      allowUserField: false,
-      allowedAspectRatios: [],
-      allowWatermarkOverride: false,
-      async: null,
-    },
-    requestDefaults: {},
-    outputSpec: { fixedOutputFormat: null },
+    operation,
+    templateId: template?.id ?? null,
+    mode: route && supportsVisualEditor(operation) ? 'visual' : 'json',
+    route,
+    text: route ? JSON.stringify(route, null, 2) : '',
+  };
+}
+
+function imageRouteChoices(route: Record<string, unknown>) {
+  const spec = route.paramSpec as Record<string, unknown> | undefined;
+  return {
+    recommendedSizes: Array.isArray(spec?.allowedSizes) ? (spec.allowedSizes as string[]) : [],
+    recommendedAspectRatios: Array.isArray(spec?.allowedAspectRatios)
+      ? (spec.allowedAspectRatios as string[])
+      : [],
+    recommendedOutputFormats: Array.isArray(spec?.allowedOutputFormats)
+      ? (spec.allowedOutputFormats as string[])
+      : [],
   };
 }
 
@@ -106,8 +105,7 @@ export function RouteEditorDrawer({
   onSaved,
   onTemplateSaved,
 }: RouteEditorDrawerProps) {
-  const isOpen = Boolean(model);
-  const targetModelId = model?.rawModelId ?? '';
+  const targetModelId = model.rawModelId;
 
   // Model metadata & policy state
   const [userVisible, setUserVisible] = useState(true);
@@ -120,13 +118,16 @@ export function RouteEditorDrawer({
   const [modelNotice, setModelNotice] = useState<string | null>(null);
 
   // Route editor state
-  const [activeOperation, setActiveOperation] = useState<'image.generate' | 'chat'>(
-    'image.generate',
+  const [editor, setEditor] = useState(() =>
+    startingEditor(model, preferredOperation(model), model.category === 'music' ? [] : templates),
   );
-  const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
-  const [editorMode, setEditorMode] = useState<'visual' | 'json'>('visual');
-  const [routeDraft, setRouteDraft] = useState<Record<string, unknown>>({});
-  const [jsonText, setJsonText] = useState('');
+  const {
+    operation: activeOperation,
+    templateId: selectedTemplateId,
+    mode: editorMode,
+    text: jsonText,
+  } = editor;
+  const routeDraft: RouteDraft = editor.route ?? { operation: activeOperation };
   const [jsonParseError, setJsonParseError] = useState<string | null>(null);
   const [customSizeInput, setCustomSizeInput] = useState('');
   const [customRatioInput, setCustomRatioInput] = useState('');
@@ -137,91 +138,69 @@ export function RouteEditorDrawer({
   const [newTplKey, setNewTplKey] = useState('');
   const [newTplLabel, setNewTplLabel] = useState('');
   const [savingTpl, setSavingTpl] = useState(false);
+  const [templateRefreshFailed, setTemplateRefreshFailed] = useState(false);
 
   // Diff & publish confirmation state
-  const [showDiffConfirm, setShowDiffConfirm] = useState(false);
+  const [publishPreview, setPublishPreview] = useState<RouteDraft | null>(null);
   const [changeSummary, setChangeSummary] = useState('');
   const [publishing, setPublishing] = useState(false);
   const [deletingRoute, setDeletingRoute] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!model) return;
     setUserVisible(model.policy.userVisible);
     setDisplayLabel(model.displayLabel ?? '');
     setVendorLabel(model.vendorLabel ?? '');
     setCategory(model.category ?? '');
     setDescription(model.description ?? '');
     setCallNotes(model.policy.callNotes ?? '');
-    setShowDiffConfirm(false);
-    setSaveTplOpen(false);
-    setChangeSummary('');
+    setPublishPreview(null);
+  }, [model]);
 
-    const preferredOp: 'image.generate' | 'chat' =
-      model.imageRoute || model.category === 'image'
-        ? 'image.generate'
-        : model.chatRoute || model.category === 'chat'
-          ? 'chat'
-          : 'image.generate';
-    setActiveOperation(preferredOp);
-    setSelectedTemplateId(null);
-
-    const existing =
-      preferredOp === 'image.generate'
-        ? (model.imageRoute ??
-          fallbackEmptyRoute(model.rawModelId, 'image.generate', templates, drivers))
-        : (model.chatRoute ?? fallbackEmptyRoute(model.rawModelId, 'chat', templates, drivers));
-    setRouteDraft(structuredClone(existing));
-    setJsonText(JSON.stringify(existing, null, 2));
+  const replaceEditor = (next: EditorState) => {
+    setEditor(next);
     setJsonParseError(null);
-  }, [model, templates, drivers]);
-
-  const switchOperation = (op: 'image.generate' | 'chat') => {
-    if (!model) return;
-    setActiveOperation(op);
-    setSelectedTemplateId(null);
-    const existing =
-      op === 'image.generate'
-        ? (model.imageRoute ??
-          fallbackEmptyRoute(model.rawModelId, 'image.generate', templates, drivers))
-        : (model.chatRoute ?? fallbackEmptyRoute(model.rawModelId, 'chat', templates, drivers));
-    setRouteDraft(structuredClone(existing));
-    setJsonText(JSON.stringify(existing, null, 2));
-    setJsonParseError(null);
-    setShowDiffConfirm(false);
+    setPublishPreview(null);
   };
 
-  const syncDraft = (next: Record<string, unknown>) => {
-    setRouteDraft(next);
-    setJsonText(JSON.stringify(next, null, 2));
-    setJsonParseError(null);
+  const switchOperation = (operation: ProviderOperation) => {
+    if (operation !== activeOperation) {
+      replaceEditor(startingEditor(model, operation, templates));
+    }
+  };
+
+  const syncDraft = (next: RouteDraft) => {
+    replaceEditor({ ...editor, route: next, text: JSON.stringify(next, null, 2) });
   };
 
   const applyTemplate = (tpl: RouteTemplateItem) => {
-    const built = {
+    const route = {
       ...structuredClone(tpl.routeTemplate),
       rawModelId: targetModelId,
+      operation: tpl.operation,
     };
-    setSelectedTemplateId(tpl.id);
-    setActiveOperation(tpl.operation);
-    syncDraft(built);
+    replaceEditor({ ...editor, templateId: tpl.id, route, text: JSON.stringify(route, null, 2) });
   };
 
-  const currentBaselineRoute = useMemo(() => {
-    if (!model) return null;
-    return activeOperation === 'image.generate' ? model.imageRoute : model.chatRoute;
-  }, [model, activeOperation]);
+  const currentBaselineRoute = routeForOperation(
+    model,
+    publishPreview?.operation ?? activeOperation,
+  );
+  const matchingTemplates = useMemo(
+    () => templates.filter((template) => template.operation === activeOperation),
+    [templates, activeOperation],
+  );
 
   // Dynamically derive UI quick-pick chips from matching DB templates (zero source hardcoding!)
   const dynamicUiHints = useMemo(() => {
     const activeDriver = String(routeDraft.driver ?? '');
-    const selectedTpl = templates.find((t) => t.id === selectedTemplateId);
+    const selectedTpl = matchingTemplates.find((t) => t.id === selectedTemplateId);
     const driverTemplates = selectedTpl
       ? [
           selectedTpl,
-          ...templates.filter((t) => t.driver === activeDriver && t.id !== selectedTpl.id),
+          ...matchingTemplates.filter((t) => t.driver === activeDriver && t.id !== selectedTpl.id),
         ]
-      : templates.filter((t) => t.driver === activeDriver);
+      : matchingTemplates.filter((t) => t.driver === activeDriver);
     const sizes = new Set<string>();
     const ratios = new Set<string>();
     const formats = new Set<string>();
@@ -235,9 +214,7 @@ export function RouteEditorDrawer({
       ratios: [...ratios],
       formats: [...formats],
     };
-  }, [templates, selectedTemplateId, routeDraft.driver]);
-
-  if (!isOpen || !model) return null;
+  }, [matchingTemplates, selectedTemplateId, routeDraft.driver]);
 
   const paramSpec = (routeDraft.paramSpec as Record<string, unknown> | undefined) ?? {};
   const requestDefaults = (routeDraft.requestDefaults as Record<string, unknown> | undefined) ?? {};
@@ -257,15 +234,11 @@ export function RouteEditorDrawer({
     syncDraft({ ...routeDraft, requestDefaults: merged });
   };
 
-  const allowedSizes = Array.isArray(paramSpec.allowedSizes)
-    ? (paramSpec.allowedSizes as string[])
-    : [];
-  const allowedAspectRatios = Array.isArray(paramSpec.allowedAspectRatios)
-    ? (paramSpec.allowedAspectRatios as string[])
-    : [];
-  const allowedOutputFormats = Array.isArray(paramSpec.allowedOutputFormats)
-    ? (paramSpec.allowedOutputFormats as string[])
-    : [];
+  const {
+    recommendedSizes: allowedSizes,
+    recommendedAspectRatios: allowedAspectRatios,
+    recommendedOutputFormats: allowedOutputFormats,
+  } = imageRouteChoices(routeDraft);
   const supportedOps = Array.isArray(paramSpec.supportedOperations)
     ? (paramSpec.supportedOperations as string[])
     : ['generate'];
@@ -327,30 +300,60 @@ export function RouteEditorDrawer({
     onSaved();
   };
 
-  const handleSaveAsTemplate = async () => {
-    setSavingTpl(true);
-    setRouteError(null);
+  const readEditorJson = () => {
     try {
-      const candidate =
-        editorMode === 'json' ? (JSON.parse(jsonText) as Record<string, unknown>) : routeDraft;
-      const cloned = { ...structuredClone(candidate) };
-      delete cloned.rawModelId;
+      return parseRouteJson(jsonText);
+    } catch (err) {
+      setJsonParseError(err instanceof Error ? err.message : 'JSON 语法错误');
+      return null;
+    }
+  };
+
+  const applyParsedRoute = (route: RouteDraft, mode: EditorState['mode']) => {
+    replaceEditor({
+      ...editor,
+      operation: route.operation,
+      templateId: route.operation === activeOperation ? selectedTemplateId : null,
+      mode: supportsVisualEditor(route.operation) ? mode : 'json',
+      route,
+    });
+  };
+
+  const switchToVisual = () => {
+    if (editorMode === 'visual') return;
+    const route = readEditorJson();
+    if (route) applyParsedRoute(route, 'visual');
+  };
+
+  const handleSaveAsTemplate = async () => {
+    if (savingTpl) return;
+    setRouteError(null);
+    const route = editorMode === 'json' ? readEditorJson() : editor.route;
+    if (!route) return;
+    setJsonParseError(null);
+    setSavingTpl(true);
+    try {
+      const routeTemplate = { ...route };
+      delete routeTemplate.rawModelId;
       await adminApi.createTemplate({
         templateKey: newTplKey.trim(),
         label: newTplLabel.trim(),
         description: `从模型 ${targetModelId} 提取的协议模板`,
-        routeTemplate: cloned,
-        uiHints: {
-          recommendedSizes: allowedSizes,
-          recommendedAspectRatios: allowedAspectRatios,
-          recommendedOutputFormats: allowedOutputFormats,
-        },
+        routeTemplate,
+        ...(route.operation === 'image.generate' ? { uiHints: imageRouteChoices(route) } : {}),
       });
-      setSaveTplOpen(false);
-      setModelNotice(`已将当前路由另存为动态模板「${newTplLabel.trim()}」`);
-      onTemplateSaved();
     } catch (err) {
       setRouteError(err instanceof Error ? err.message : '另存为模板失败');
+      setSavingTpl(false);
+      return;
+    }
+    setSaveTplOpen(false);
+    setModelNotice(`已将当前路由另存为动态模板「${newTplLabel.trim()}」`);
+    try {
+      await onTemplateSaved();
+      setTemplateRefreshFailed(false);
+    } catch {
+      setTemplateRefreshFailed(true);
     } finally {
       setSavingTpl(false);
     }
@@ -358,26 +361,18 @@ export function RouteEditorDrawer({
 
   const preparePublish = () => {
     setRouteError(null);
-    if (editorMode === 'json') {
-      try {
-        const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-        parsed.rawModelId = targetModelId;
-        setRouteDraft(parsed);
-        setJsonParseError(null);
-      } catch (err) {
-        setJsonParseError(err instanceof Error ? err.message : 'JSON 语法错误');
-        return;
-      }
-    }
-    setShowDiffConfirm(true);
+    const route = editorMode === 'json' ? readEditorJson() : editor.route;
+    if (!route) return;
+    if (editorMode === 'json') applyParsedRoute(route, 'json');
+    setPublishPreview({ ...route, rawModelId: targetModelId });
   };
 
   const handleConfirmPublish = async () => {
+    if (!publishPreview || publishing) return;
     setPublishing(true);
     setRouteError(null);
     try {
-      const payload = { ...routeDraft, rawModelId: targetModelId };
-      await adminApi.publishRoute(payload, changeSummary.trim() || undefined);
+      await adminApi.publishRoute(publishPreview, changeSummary.trim() || undefined);
     } catch (err) {
       setRouteError(err instanceof Error ? err.message : '发布模型路由失败');
       return;
@@ -400,6 +395,11 @@ export function RouteEditorDrawer({
     typeof model.benchmarkMetadata?.owned_by === 'string'
       ? model.benchmarkMetadata.owned_by
       : (model.vendorLabel ?? '未知 / 手动录入');
+  const verifiedCount =
+    model.userVerifiedChatCount +
+    model.userVerifiedImageCount +
+    model.userVerifiedVideoCount +
+    model.audioRoutes.reduce((total, route) => total + route.verifiedUserCount, 0);
 
   const sizeChips = [...new Set([...dynamicUiHints.sizes, ...allowedSizes])];
   const ratioChips = [...new Set([...dynamicUiHints.ratios, ...allowedAspectRatios])];
@@ -435,6 +435,16 @@ export function RouteEditorDrawer({
         </div>
 
         {catalogRefreshAlert && <div className="px-6 pt-3">{catalogRefreshAlert}</div>}
+        {templateRefreshFailed && (
+          <div className="px-6 pt-3">
+            <div
+              role="alert"
+              className="rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs text-amber-900"
+            >
+              模板已保存，但模板列表刷新失败。请关闭抽屉后点击目录的「刷新」。
+            </div>
+          </div>
+        )}
 
         {/* Body */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[310px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-y-auto">
@@ -456,8 +466,7 @@ export function RouteEditorDrawer({
                 <div className="flex justify-between">
                   <span className="text-slate-500">用户目录发现 / 已实测</span>
                   <span className="font-medium text-slate-800">
-                    {model.userDiscoveredCount} 人发现 ·{' '}
-                    {model.userVerifiedChatCount + model.userVerifiedImageCount} 人实测
+                    {model.userDiscoveredCount} 人发现 · {verifiedCount} 人实测
                   </span>
                 </div>
                 <div className="pt-2 border-t border-slate-100">
@@ -472,15 +481,15 @@ export function RouteEditorDrawer({
             <div>
               <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2 flex items-center gap-1.5">
                 <Sparkles className="h-3.5 w-3.5 text-indigo-600" />
-                数据库动态快捷配置模板 ({templates.length})
+                数据库动态快捷配置模板 ({matchingTemplates.length})
               </h3>
-              {templates.length === 0 ? (
+              {matchingTemplates.length === 0 ? (
                 <div className="rounded-xl bg-white border border-slate-200 p-3 text-xs text-slate-400">
-                  暂无快捷模板，可在左侧菜单「快捷配置模板」页新建，或将右侧路由另存为模板。
+                  当前操作暂无快捷模板，可在「快捷配置模板」页新建，或从已有路由另存为模板。
                 </div>
               ) : (
                 <div className="space-y-2">
-                  {templates.map((tpl) => (
+                  {matchingTemplates.map((tpl) => (
                     <button
                       key={tpl.id}
                       type="button"
@@ -657,85 +666,71 @@ export function RouteEditorDrawer({
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => switchOperation('image.generate')}
-                      className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
-                        activeOperation === 'image.generate'
-                          ? 'bg-white text-indigo-700 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      生图 (`image.generate`)
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => switchOperation('chat')}
-                      className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
-                        activeOperation === 'chat'
-                          ? 'bg-white text-indigo-700 shadow-2xs'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      对话 (`chat`)
-                    </button>
+                  <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
+                    {PROVIDER_OPERATIONS.map((operation) => (
+                      <button
+                        key={operation}
+                        type="button"
+                        onClick={() => switchOperation(operation)}
+                        aria-pressed={activeOperation === operation}
+                        title={operation}
+                        className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
+                          activeOperation === operation
+                            ? 'bg-white text-indigo-700 shadow-2xs'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {OPERATION_LABELS[operation]}
+                      </button>
+                    ))}
                   </div>
 
-                  <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editorMode === 'json') {
-                          try {
-                            const parsed = JSON.parse(jsonText) as Record<string, unknown>;
-                            setRouteDraft(parsed);
-                            setJsonParseError(null);
-                          } catch {
-                            // Keep visual draft
-                          }
-                        }
-                        setEditorMode('visual');
-                      }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                        editorMode === 'visual'
-                          ? 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      <Sliders className="h-3.5 w-3.5" /> 表单
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setJsonText(JSON.stringify(routeDraft, null, 2));
-                        setEditorMode('json');
-                      }}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                        editorMode === 'json'
-                          ? 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      <Code2 className="h-3.5 w-3.5" /> JSON
-                    </button>
-                  </div>
+                  {supportsVisualEditor(activeOperation) && (
+                    <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
+                      <button
+                        type="button"
+                        onClick={switchToVisual}
+                        aria-pressed={editorMode === 'visual'}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                          editorMode === 'visual'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        <Sliders className="h-3.5 w-3.5" /> 表单
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (editorMode !== 'json') replaceEditor({ ...editor, mode: 'json' });
+                        }}
+                        aria-pressed={editorMode === 'json'}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                          editorMode === 'json'
+                            ? 'bg-white text-slate-900 shadow-2xs'
+                            : 'text-slate-500'
+                        }`}
+                      >
+                        <Code2 className="h-3.5 w-3.5" /> JSON
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
               {editorMode === 'json' ? (
                 <div className="space-y-2">
                   <textarea
+                    aria-label="路由 JSON"
                     rows={20}
                     value={jsonText}
-                    onChange={(e) => {
-                      setJsonText(e.target.value);
-                      setJsonParseError(null);
-                    }}
+                    onChange={(e) => replaceEditor({ ...editor, text: e.target.value })}
                     className="w-full font-mono text-xs p-3.5 rounded-xl bg-slate-950 text-slate-100 border border-slate-800 focus:border-indigo-500 outline-none"
                   />
                   {jsonParseError && (
-                    <p className="text-xs text-rose-600">JSON 解析失败：{jsonParseError}</p>
+                    <p role="alert" className="text-xs text-rose-600">
+                      JSON 解析失败：{jsonParseError}
+                    </p>
                   )}
                 </div>
               ) : (
@@ -1386,10 +1381,11 @@ export function RouteEditorDrawer({
               )}
 
               {/* Pre-publish Diff Confirmation */}
-              {showDiffConfirm ? (
+              {publishPreview ? (
                 <div className="rounded-xl bg-indigo-50/70 border border-indigo-200 p-4 space-y-3">
                   <div className="text-xs font-semibold text-indigo-950">
                     确认发布路由变更（发布前差异核对）
+                    <span className="ml-2 font-mono">{publishPreview.operation}</span>
                   </div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-[11px]">
                     <div>
@@ -1397,13 +1393,13 @@ export function RouteEditorDrawer({
                       <pre className="p-2.5 rounded-lg bg-white border border-slate-200 max-h-48 overflow-auto text-slate-700">
                         {currentBaselineRoute
                           ? JSON.stringify(currentBaselineRoute, null, 2)
-                          : '（尚未配置，本次为首次新建 v1）'}
+                          : '（当前未配置此操作的路由）'}
                       </pre>
                     </div>
                     <div>
                       <div className="font-medium text-indigo-700 mb-1">待发布新配置：</div>
                       <pre className="p-2.5 rounded-lg bg-white border border-indigo-200 max-h-48 overflow-auto text-slate-900">
-                        {JSON.stringify({ ...routeDraft, rawModelId: targetModelId }, null, 2)}
+                        {JSON.stringify(publishPreview, null, 2)}
                       </pre>
                     </div>
                   </div>
@@ -1417,7 +1413,7 @@ export function RouteEditorDrawer({
                   <div className="flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => setShowDiffConfirm(false)}
+                      onClick={() => setPublishPreview(null)}
                       className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs text-slate-700 cursor-pointer"
                     >
                       返回继续编辑

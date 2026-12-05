@@ -1,6 +1,14 @@
-import { Children, isValidElement } from 'react';
-import type { DependencyList, ReactElement, ReactNode } from 'react';
-import type * as React from 'react';
+import {
+  HookFrame,
+  allElements,
+  button,
+  component,
+  dialog,
+  element,
+  fire,
+  textContent,
+} from './componentHarness';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelCatalogPage } from '../src/components/ModelCatalogPage';
@@ -14,112 +22,6 @@ import type {
   ProbeStatus,
 } from '../src/types';
 
-const renderContext = vi.hoisted(() => ({ current: null as HookFrame | null }));
-
-// Vitest runs in Node. Keep hook state between event calls and use React's real server renderer.
-vi.mock('react', async (importOriginal) => {
-  const react = await importOriginal<typeof React>();
-  return {
-    ...react,
-    useState<T>(initial: T | (() => T)) {
-      return renderContext.current ? renderContext.current.state(initial) : react.useState(initial);
-    },
-    useRef<T>(initial: T) {
-      return renderContext.current
-        ? renderContext.current.slot(() => ({ current: initial }))
-        : react.useRef(initial);
-    },
-    useMemo<T>(calculate: () => T, deps: DependencyList) {
-      return renderContext.current
-        ? renderContext.current.memo(calculate, deps)
-        : react.useMemo(calculate, deps);
-    },
-    useCallback<T extends (...args: never[]) => unknown>(callback: T, deps: DependencyList) {
-      return renderContext.current
-        ? renderContext.current.memo(() => callback, deps)
-        : react.useCallback(callback, deps);
-    },
-    useEffect(effect: () => void | (() => void), deps: DependencyList) {
-      if (renderContext.current) renderContext.current.effect(effect, deps);
-      else react.useEffect(effect, deps);
-    },
-  };
-});
-
-interface HookSlot {
-  value: unknown;
-  deps?: DependencyList;
-  cleanup?: () => void;
-}
-
-class HookFrame {
-  private index = 0;
-  private readonly slots: HookSlot[] = [];
-  private readonly effects: (() => void)[] = [];
-
-  private next(initialize: () => unknown): HookSlot {
-    const index = this.index++;
-    return (this.slots[index] ??= { value: initialize() });
-  }
-
-  slot<T>(initialize: () => T): T {
-    return this.next(initialize).value as T;
-  }
-
-  state<T>(initial: T | (() => T)): [T, (update: T | ((value: T) => T)) => void] {
-    const slot = this.next(() =>
-      typeof initial === 'function' ? (initial as () => T)() : initial,
-    );
-    return [
-      slot.value as T,
-      (update) => {
-        slot.value =
-          typeof update === 'function' ? (update as (value: T) => T)(slot.value as T) : update;
-      },
-    ];
-  }
-
-  private dependenciesChanged(slot: HookSlot, deps: DependencyList): boolean {
-    return (
-      slot.deps?.length !== deps.length ||
-      deps.some((value, i) => !Object.is(slot.deps?.[i], value))
-    );
-  }
-
-  memo<T>(calculate: () => T, deps: DependencyList): T {
-    const slot = this.next(() => undefined);
-    if (this.dependenciesChanged(slot, deps)) {
-      slot.value = calculate();
-      slot.deps = deps;
-    }
-    return slot.value as T;
-  }
-
-  effect(effect: () => void | (() => void), deps: DependencyList) {
-    const slot = this.next(() => undefined);
-    if (this.dependenciesChanged(slot, deps)) {
-      slot.deps = deps;
-      this.effects.push(() => {
-        slot.cleanup?.();
-        slot.cleanup = effect() ?? undefined;
-      });
-    }
-  }
-
-  render(renderComponent: () => ReactNode): ReactNode {
-    this.index = 0;
-    const previous = renderContext.current;
-    renderContext.current = this;
-    try {
-      return renderComponent();
-    } finally {
-      renderContext.current = previous;
-      for (const effect of this.effects.splice(0)) effect();
-    }
-  }
-}
-
-type Element = ReactElement<Record<string, unknown> & { children?: ReactNode }>;
 type Writes = Record<string, () => Response>;
 
 const modelId = 'fixture/chat';
@@ -158,6 +60,7 @@ const model: AdminModelItem = {
   },
   imageRoute: null,
   videoRoute: null,
+  audioRoutes: [],
   chatRouteMeta: {
     enabled: true,
     declarationVersion: 1,
@@ -192,53 +95,6 @@ const probeStatus: ProbeStatus = {
   updatedAt: timestamp,
 };
 
-function allElements(children: ReactNode): Element[] {
-  return Children.toArray(children).flatMap((child) =>
-    isValidElement<Element['props']>(child) ? [child, ...allElements(child.props.children)] : [],
-  );
-}
-
-function element(tree: ReactNode, filter: (node: Element) => boolean): Element {
-  const match = allElements(tree).find(filter);
-  if (!match) throw new Error(`Missing element: ${filter.toString()}`);
-  return match;
-}
-
-function textContent(children: ReactNode): string {
-  return Children.toArray(children)
-    .map((child) =>
-      isValidElement<Element['props']>(child) ? textContent(child.props.children) : String(child),
-    )
-    .join('');
-}
-
-function button(tree: ReactNode, label: string): Element {
-  return element(
-    tree,
-    (node) => node.type === 'button' && textContent(node.props.children).trim() === label,
-  );
-}
-
-function fire(node: Element, event: 'onClick' | 'onChange' | 'onSubmit', input?: unknown) {
-  const handler = node.props[event];
-  if (typeof handler !== 'function') throw new Error(`Missing handler: ${event}`);
-  void handler(input);
-}
-
-function component<Props extends object>(
-  tree: ReactNode,
-  type: (props: Props) => ReactNode,
-): Props {
-  return element(tree, (node) => node.type === type).props as Props;
-}
-
-function dialog(tree: ReactNode, title: string): Element {
-  return element(
-    tree,
-    (node) => node.props.role === 'dialog' && node.props['aria-labelledby'] === title,
-  );
-}
-
 function json(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), { status });
 }
@@ -265,6 +121,17 @@ function mockRequests(writes: Writes = {}) {
   const reads = {
     full: (): Response | Promise<Response> => catalog(),
     filtered: (): Response | Promise<Response> => catalog(),
+    templates: () =>
+      json({
+        items: [],
+        categories: ['chat', 'image'],
+        drivers: {
+          chat: ['fixture-chat-driver'],
+          image: ['fixture-image-driver'],
+          video: [],
+          audio: [],
+        },
+      }),
   };
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
     const path = String(input).replace('/api/v1/admin', '');
@@ -274,13 +141,7 @@ function mockRequests(writes: Writes = {}) {
       if (path.startsWith('/models?')) return reads.filtered();
       if (path === '/onelink/probe') return json(probeStatus);
       if (path === '/onelink/candidates') return json({ candidates: [candidate] });
-      if (path === '/templates') {
-        return json({
-          items: [],
-          categories: ['chat', 'image'],
-          drivers: { chat: ['fixture-chat-driver'], image: ['fixture-image-driver'] },
-        });
-      }
+      if (path === '/templates') return reads.templates();
     }
     const write = writes[`${method} ${path}`];
     if (write) return write();
@@ -293,6 +154,10 @@ function mockRequests(writes: Writes = {}) {
       fetchMock.mock.calls
         .filter(([path, init]) => String(path).startsWith('/api/v1/admin/models') && !init?.method)
         .map(([path]) => String(path)),
+    templateGets: () =>
+      fetchMock.mock.calls.filter(
+        ([path, init]) => path === '/api/v1/admin/templates' && !init?.method,
+      ).length,
     writes: () =>
       fetchMock.mock.calls
         .filter(([, init]) => init?.method)
@@ -547,6 +412,47 @@ describe('model catalog administration', () => {
     expect(button(importDialog(), '确认导入已勾选模型 (0)').props.disabled).toBe(true);
     expect(requests.writes()).toEqual([
       { path: '/api/v1/admin/onelink/discover', method: 'POST', body: {} },
+    ]);
+  });
+
+  it('keeps the template write receipt in the drawer when refreshing its template list fails', async () => {
+    const requests = mockRequests({
+      'POST /templates': () => json({ template: { id: 'fixture-template' } }, 201),
+    });
+    const view = await mountPage();
+    fire(button(view(), '编辑'), 'onClick');
+    const frame = new HookFrame();
+    const drawer = () =>
+      frame.render(() => RouteEditorDrawer(component(view(), RouteEditorDrawer)));
+    fire(button(drawer(), '另存为快捷模板'), 'onClick');
+    for (const [name, value] of [
+      ['唯一键 templateKey', 'fixture-template'],
+      ['展示标题', '测试模板'],
+    ]) {
+      fire(
+        element(drawer(), (node) => String(node.props.placeholder).startsWith(name)),
+        'onChange',
+        { target: { value } },
+      );
+    }
+
+    const listTemplates = requests.reads.templates;
+    requests.reads.templates = readFailed;
+    fire(button(drawer(), '确认存入模板表'), 'onClick');
+    await vi.waitFor(() => {
+      const html = renderToStaticMarkup(drawer());
+      expect(html).toContain('已将当前路由另存为动态模板「测试模板」');
+      expect(html).toContain('模板已保存，但模板列表刷新失败。请关闭抽屉后点击目录的「刷新」。');
+    });
+    expect(requests.templateGets()).toBe(2);
+
+    fire(button(drawer(), '关闭'), 'onClick');
+    requests.reads.templates = listTemplates;
+    fire(button(view(), '刷新'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).not.toContain('animate-spin'));
+    expect(requests.templateGets()).toBe(3);
+    expect(requests.writes()).toEqual([
+      expect.objectContaining({ path: '/api/v1/admin/templates', method: 'POST' }),
     ]);
   });
 

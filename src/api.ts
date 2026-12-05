@@ -1,3 +1,4 @@
+import { PROVIDER_OPERATIONS } from './types';
 import type {
   AdminAccount,
   AdminAuditLog,
@@ -27,6 +28,7 @@ import type {
   OneLinkPendingCandidate,
   PlatformDefaultUsage,
   ProbeStatus,
+  ProviderOperation,
   RegisterOneLinkSsoResponse,
   RouteRevisionRecord,
   RouteTemplateItem,
@@ -49,6 +51,19 @@ export class ApiClientError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+export function parseRouteJson(text: string): Record<string, unknown> & {
+  operation: ProviderOperation;
+} {
+  const route: unknown = JSON.parse(text);
+  if (route === null || typeof route !== 'object' || Array.isArray(route)) {
+    throw new Error('路由 JSON 必须为对象');
+  }
+  const fields = route as Record<string, unknown>;
+  const operation = PROVIDER_OPERATIONS.find((candidate) => candidate === fields.operation);
+  if (!operation) throw new Error('路由 JSON 的 operation 无效');
+  return { ...fields, operation };
 }
 
 interface ModelMutationInput {
@@ -268,7 +283,7 @@ export const adminApi = {
       body: JSON.stringify({ routes, ...(summary ? { summary } : {}) }),
     }),
 
-  deleteRoute: (rawModelId: string, operation: 'chat' | 'image.generate', summary?: string) =>
+  deleteRoute: (rawModelId: string, operation: ProviderOperation, summary?: string) =>
     request<{ deleted: { id: string; declarationVersion: number; action: string } }>('/routes', {
       method: 'DELETE',
       body: JSON.stringify({ rawModelId, operation, ...(summary ? { summary } : {}) }),

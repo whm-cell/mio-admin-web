@@ -53,6 +53,7 @@ function makeModel(rawModelId: string, overrides: Partial<AdminModelItem> = {}):
     chatRoute: null,
     imageRoute: null,
     videoRoute: null,
+    audioRoutes: [],
     chatRouteMeta: null,
     imageRouteMeta: null,
     videoRouteMeta: null,
