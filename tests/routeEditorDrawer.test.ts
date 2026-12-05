@@ -1,0 +1,407 @@
+import { HookFrame, allElements, button, element, fire, textContent } from './componentHarness';
+import type { ReactNode } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { RouteEditorDrawer } from '../src/components/RouteEditorDrawer';
+import { PROVIDER_OPERATIONS } from '../src/types';
+import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../src/types';
+
+const rawModelId = 'fixture/multiple-routes';
+const timestamp = '2026-12-05T05:00:00.000Z';
+
+function declaration(operation: ProviderOperation) {
+  return {
+    rawModelId,
+    operation,
+    driver: `fixture-driver-${operation}`,
+    vendor: 'fixture-vendor',
+    enabled: true,
+    submitPath: `/fixture/${operation}`,
+    sourceVersion: 'stored-2',
+    ...(operation === 'image.generate'
+      ? {
+          paramSpec: {
+            allowedSizes: ['1024x1024'],
+            allowedAspectRatios: ['1:1'],
+            allowedOutputFormats: ['png'],
+          },
+        }
+      : {}),
+  };
+}
+
+function template(operation: ProviderOperation): RouteTemplateItem {
+  const stored = declaration(operation);
+  const routeTemplate: Record<string, unknown> = { ...stored, sourceVersion: 'template-3' };
+  delete routeTemplate.rawModelId;
+  return {
+    id: `fixture-${operation}`,
+    templateKey: `template-${operation}`,
+    operation,
+    label: `数据库模板：${operation}`,
+    description: '',
+    vendor: stored.vendor,
+    driver: stored.driver,
+    routeTemplate,
+    uiHints: {},
+    sortOrder: 100,
+    updatedBy: null,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+}
+
+const model: AdminModelItem = {
+  rawModelId,
+  displayLabel: '多操作型号',
+  vendorLabel: 'fixture-vendor',
+  category: 'image',
+  description: null,
+  originSource: 'route-import',
+  inBenchmarkCatalog: false,
+  inLatestProbe: false,
+  benchmarkMetadata: null,
+  benchmarkLastSeenAt: null,
+  userDiscoveredCount: 5,
+  userVerifiedChatCount: 1,
+  userVerifiedImageCount: 2,
+  userVerifiedVideoCount: 3,
+  policy: {
+    userVisible: true,
+    displayLabel: null,
+    callNotes: null,
+    updatedBy: null,
+    updatedAt: null,
+  },
+  chatRoute: declaration('chat'),
+  imageRoute: declaration('image.generate'),
+  videoRoute: declaration('video.generate'),
+  audioRoutes: (['audio.voices.list', 'audio.tts', 'audio.clone'] as const).map(
+    (operation, index) => ({
+      operation,
+      route: declaration(operation),
+      enabled: true,
+      declarationVersion: 2,
+      verifiedUserCount: index + 4,
+      updatedAt: timestamp,
+    }),
+  ),
+  chatRouteMeta: null,
+  imageRouteMeta: null,
+  videoRouteMeta: null,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+
+const unroutedModel = {
+  ...model,
+  chatRoute: null,
+  imageRoute: null,
+  videoRoute: null,
+  audioRoutes: [],
+};
+
+function drawer(
+  currentModel: AdminModelItem = model,
+  templates = PROVIDER_OPERATIONS.map(template),
+) {
+  const frame = new HookFrame();
+  const onClose = vi.fn();
+  const onSaved = vi.fn();
+  const onTemplateSaved = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const props = {
+    model: currentModel,
+    templates,
+    drivers: {
+      chat: [declaration('chat').driver],
+      image: [declaration('image.generate').driver],
+    },
+    categories: ['chat', 'image', 'video', 'voice', 'music'] satisfies Category[],
+    catalogRefreshAlert: null,
+    onClose,
+    onSaved,
+    onTemplateSaved,
+  };
+  const view = () => frame.render(() => RouteEditorDrawer(props));
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    const endpoint = `${init?.method} ${String(input)}`;
+    switch (endpoint) {
+      case 'POST /api/v1/admin/routes':
+        return new Response(JSON.stringify({ total: 1, inserted: 0, updated: 1, unchanged: 0 }));
+      case 'DELETE /api/v1/admin/routes':
+        return new Response(JSON.stringify({ deleted: { id: 'fixture-deletion' } }));
+      case 'POST /api/v1/admin/templates':
+        return new Response(JSON.stringify({ template: { id: 'fixture-template' } }));
+      default:
+        throw new Error(`Unexpected endpoint: ${endpoint}`);
+    }
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return {
+    view,
+    onClose,
+    onSaved,
+    onTemplateSaved,
+    requests: () =>
+      fetchMock.mock.calls.map(([path, init]) => ({
+        path,
+        method: init?.method,
+        body: JSON.parse(String(init?.body)) as unknown,
+      })),
+  };
+}
+
+function operationButton(tree: ReactNode, operation: ProviderOperation) {
+  return element(tree, (node) => node.type === 'button' && node.props.title === operation);
+}
+
+function jsonField(tree: ReactNode) {
+  return element(
+    tree,
+    (node) => node.type === 'textarea' && node.props['aria-label'] === '路由 JSON',
+  );
+}
+
+function entersVisualMode(tree: ReactNode) {
+  return allElements(tree).some(
+    (node) => node.type === 'button' && textContent(node.props.children).trim() === '表单',
+  );
+}
+
+function snapshots(tree: ReactNode) {
+  return allElements(tree)
+    .filter((node) => node.type === 'pre')
+    .map((node) => textContent(node.props.children));
+}
+
+describe('model route drawer', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it.each(PROVIDER_OPERATIONS)(
+    'diffs and deletes only the selected %s declaration',
+    async (operation) => {
+      const ui = drawer();
+      const confirm = vi.fn(() => true);
+      vi.stubGlobal('window', { confirm });
+      fire(operationButton(ui.view(), operation), 'onClick');
+      expect(operationButton(ui.view(), operation).props['aria-pressed']).toBe(true);
+      const html = renderToStaticMarkup(ui.view());
+      for (const other of PROVIDER_OPERATIONS) {
+        expect(html.includes(template(other).label)).toBe(other === operation);
+      }
+      expect(entersVisualMode(ui.view())).toBe(
+        operation === 'chat' || operation === 'image.generate',
+      );
+      if (!entersVisualMode(ui.view())) {
+        expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual(
+          declaration(operation),
+        );
+      }
+
+      fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+      expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
+        declaration(operation),
+        declaration(operation),
+      ]);
+      fire(button(ui.view(), '返回继续编辑'), 'onClick');
+      fire(button(ui.view(), '删除当前路由'), 'onClick');
+
+      await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
+      expect(ui.onClose).toHaveBeenCalledTimes(1);
+      expect(confirm).toHaveBeenCalledWith(
+        expect.stringContaining(`${rawModelId} 的 ${operation}`),
+      );
+      expect(ui.requests()).toEqual([
+        {
+          path: '/api/v1/admin/routes',
+          method: 'DELETE',
+          body: { rawModelId, operation, summary: `后台手动删除 ${operation} 路由` },
+        },
+      ]);
+    },
+  );
+
+  it('chooses video and configured voice operations and counts every operation verification', () => {
+    const video = drawer({ ...model, category: 'video' });
+    expect(operationButton(video.view(), 'video.generate').props['aria-pressed']).toBe(true);
+    expect(renderToStaticMarkup(video.view())).toContain('5 人发现 · 21 人实测');
+
+    const voice = drawer({ ...model, category: 'voice', audioRoutes: model.audioRoutes.slice(-1) });
+    expect(operationButton(voice.view(), 'audio.clone').props['aria-pressed']).toBe(true);
+    expect(JSON.parse(String(jsonField(voice.view()).props.value))).toEqual(
+      declaration('audio.clone'),
+    );
+  });
+
+  it('starts unconfigured voice with the matching database template, or leaves the JSON blank', () => {
+    const voice = { ...unroutedModel, category: 'voice' } as const;
+    const matching = drawer(voice, [template('image.generate'), template('audio.tts')]);
+    expect(operationButton(matching.view(), 'audio.tts').props['aria-pressed']).toBe(true);
+    expect(JSON.parse(String(jsonField(matching.view()).props.value))).toEqual({
+      ...template('audio.tts').routeTemplate,
+      rawModelId,
+    });
+    fire(button(matching.view(), '预览差异并发布路由'), 'onClick');
+    expect(snapshots(matching.view())[0]).toBe('（当前未配置此操作的路由）');
+
+    const unmatched = drawer(voice, [template('image.generate')]);
+    expect(jsonField(unmatched.view()).props.value).toBe('');
+    const music = drawer({ ...unroutedModel, category: 'music' });
+    expect(jsonField(music.view()).props.value).toBe('');
+  });
+
+  it.each(['{', '[]', 'null', '"chat"', '42', '{}', '{"operation":"audio.music"}'])(
+    'keeps invalid %s in the JSON editor and blocks preview and the visual form',
+    (text) => {
+      const ui = drawer();
+      fire(button(ui.view(), 'JSON'), 'onClick');
+      fire(jsonField(ui.view()), 'onChange', { target: { value: text } });
+      fire(button(ui.view(), '表单'), 'onClick');
+      expect(jsonField(ui.view()).props.value).toBe(text);
+      expect(renderToStaticMarkup(ui.view())).toMatch(/role="alert"[^>]*>JSON 解析失败/);
+      fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+      expect(snapshots(ui.view())).toEqual([]);
+      expect(ui.requests()).toEqual([]);
+    },
+  );
+
+  it('keeps a hand-edited video declaration in JSON when asked to show a form', () => {
+    const ui = drawer();
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    const text = `  ${JSON.stringify(declaration('video.generate'), null, 4)}\n`;
+    fire(jsonField(ui.view()), 'onChange', { target: { value: text } });
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    fire(button(ui.view(), '表单'), 'onClick');
+    expect(operationButton(ui.view(), 'video.generate').props['aria-pressed']).toBe(true);
+    expect(jsonField(ui.view()).props.value).toBe(text);
+    expect(entersVisualMode(ui.view())).toBe(false);
+  });
+
+  it('previews the operation in the raw JSON and publishes only a freshly confirmed snapshot', async () => {
+    const ui = drawer();
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    const videoDraft = {
+      ...declaration('video.generate'),
+      rawModelId: 'fixture/other-id',
+      sourceVersion: 'edited-3',
+    };
+    const rawVideo = `  ${JSON.stringify(videoDraft, null, 4)}\n`;
+    fire(jsonField(ui.view()), 'onChange', { target: { value: rawVideo } });
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(operationButton(ui.view(), 'video.generate').props['aria-pressed']).toBe(true);
+    expect(jsonField(ui.view()).props.value).toBe(rawVideo);
+    expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
+      declaration('video.generate'),
+      { ...videoDraft, rawModelId },
+    ]);
+
+    const voiceDraft = {
+      ...declaration('audio.tts'),
+      rawModelId: 'fixture/other-id',
+      sourceVersion: 'edited-4',
+    };
+    fire(jsonField(ui.view()), 'onChange', { target: { value: JSON.stringify(voiceDraft) } });
+    expect(snapshots(ui.view())).toEqual([]);
+    expect(ui.requests()).toEqual([]);
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(operationButton(ui.view(), 'audio.tts').props['aria-pressed']).toBe(true);
+    expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
+      declaration('audio.tts'),
+      { ...voiceDraft, rawModelId },
+    ]);
+    fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+    await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
+    expect(ui.requests()).toEqual([
+      {
+        path: '/api/v1/admin/routes',
+        method: 'POST',
+        body: { route: { ...voiceDraft, rawModelId } },
+      },
+    ]);
+  });
+
+  it('requires another preview after editing the form or applying a template', () => {
+    const ui = drawer();
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    const path = element(
+      ui.view(),
+      (node) => node.type === 'input' && node.props.value === model.imageRoute?.submitPath,
+    );
+    fire(path, 'onChange', { target: { value: '/fixture/changed' } });
+    expect(snapshots(ui.view())).toEqual([]);
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    const imageTemplate = template('image.generate');
+    fire(
+      element(
+        ui.view(),
+        (node) =>
+          node.type === 'button' && textContent(node.props.children).includes(imageTemplate.label),
+      ),
+      'onClick',
+    );
+    expect(snapshots(ui.view())).toEqual([]);
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
+      declaration('image.generate'),
+      { ...imageTemplate.routeTemplate, rawModelId },
+    ]);
+    expect(ui.requests()).toEqual([]);
+  });
+
+  it.each(['image.generate', 'audio.clone'] as const)(
+    'saves the edited %s as a template and sends image hints only for image routes',
+    async (operation) => {
+      const ui = drawer();
+      fire(button(ui.view(), 'JSON'), 'onClick');
+      const snapshot = {
+        ...declaration(operation),
+        ...(operation === 'image.generate'
+          ? {
+              paramSpec: {
+                allowedSizes: ['2048x2048'],
+                allowedAspectRatios: ['3:2'],
+                allowedOutputFormats: ['webp'],
+              },
+            }
+          : {}),
+      };
+      fire(jsonField(ui.view()), 'onChange', { target: { value: JSON.stringify(snapshot) } });
+      fire(button(ui.view(), '另存为快捷模板'), 'onClick');
+      for (const [name, value] of [
+        ['唯一键 templateKey', 'fixture-template'],
+        ['展示标题', '测试模板'],
+      ]) {
+        fire(
+          element(ui.view(), (node) => String(node.props.placeholder).startsWith(name)),
+          'onChange',
+          { target: { value } },
+        );
+      }
+      fire(button(ui.view(), '确认存入模板表'), 'onClick');
+      await vi.waitFor(() => expect(ui.onTemplateSaved).toHaveBeenCalledTimes(1));
+      const routeTemplate: Record<string, unknown> = { ...snapshot };
+      delete routeTemplate.rawModelId;
+      expect(ui.requests()).toEqual([
+        {
+          path: '/api/v1/admin/templates',
+          method: 'POST',
+          body: {
+            templateKey: 'fixture-template',
+            label: '测试模板',
+            description: `从模型 ${rawModelId} 提取的协议模板`,
+            routeTemplate,
+            ...(operation === 'image.generate'
+              ? {
+                  uiHints: {
+                    recommendedSizes: ['2048x2048'],
+                    recommendedAspectRatios: ['3:2'],
+                    recommendedOutputFormats: ['webp'],
+                  },
+                }
+              : {}),
+          },
+        },
+      ]);
+    },
+  );
+});

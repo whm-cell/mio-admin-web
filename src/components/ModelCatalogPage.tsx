@@ -24,6 +24,7 @@ import type {
   PlatformDefaultUsage,
   ProbeStatus,
   RouteTemplateItem,
+  TemplatesListResponse,
 } from '../types';
 import { RouteEditorDrawer } from './RouteEditorDrawer';
 import { BatchChatContextModal } from './BatchChatContextModal';
@@ -33,12 +34,15 @@ import {
   PlatformDefaultActions,
 } from './PlatformDefaultsCard';
 import { createModelCatalogReader } from './modelCatalogReads';
+import { OPERATION_LABELS } from './providerOperations';
 import type { ModelCatalogFilters } from './modelCatalogReads';
 import {
   formatContextWindowTokens,
   isChatRouteMissingContextWindow,
   readChatContextWindow,
 } from './chatContextWindow';
+
+type CatalogLoadReason = 'filter' | 'refresh' | 'write' | 'probe';
 
 function summarizeImageRoute(route: Record<string, unknown> | null): string {
   if (!route) return '—';
@@ -94,11 +98,13 @@ export function ModelCatalogPage() {
   const [items, setItems] = useState<AdminModelItem[]>([]);
   const [fullItems, setFullItems] = useState<AdminModelItem[] | null>(null);
   const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
+  const [fullCatalogPending, setFullCatalogPending] = useState(true);
   const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
   const [catalogReader] = useState(() =>
     createModelCatalogReader({
       onFullItems: setFullItems,
       onFullError: setFullCatalogError,
+      onFullPending: setFullCatalogPending,
       onDefaults: setPlatformDefaults,
     }),
   );
@@ -106,9 +112,11 @@ export function ModelCatalogPage() {
   const [defaultError, setDefaultError] = useState<string | null>(null);
   const [probe, setProbe] = useState<ProbeStatus | null>(null);
   const [templates, setTemplates] = useState<RouteTemplateItem[]>([]);
-  const [drivers, setDrivers] = useState<{ chat: string[]; image: string[] }>({
+  const [drivers, setDrivers] = useState<TemplatesListResponse['drivers']>({
     chat: [],
     image: [],
+    video: [],
+    audio: [],
   });
   const [categories, setCategories] = useState<Category[]>([
     'chat',
@@ -119,12 +127,17 @@ export function ModelCatalogPage() {
   ]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [catalogRefreshFailed, setCatalogRefreshFailed] = useState(false);
+  const latestCatalogRefresh = useRef(0);
+  const writeAwaitingCatalog = useRef(false);
 
   // Filters
   const [keyword, setKeyword] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
-  const [visibilityFilter, setVisibilityFilter] = useState('');
+  const [visibilityFilter, setVisibilityFilter] = useState<ModelCatalogFilters['visibility'] | ''>(
+    '',
+  );
   const [missingChatContextOnly, setMissingChatContextOnly] = useState(false);
   const catalogFilters = useRef<ModelCatalogFilters>({});
 
@@ -148,6 +161,7 @@ export function ModelCatalogPage() {
     Record<string, Category | ''>
   >({});
   const [importingCandidates, setImportingCandidates] = useState(false);
+  const [importError, setImportError] = useState<string | null>(null);
 
   // Create model modal
   const [createModalOpen, setCreateModalOpen] = useState(false);
@@ -156,11 +170,10 @@ export function ModelCatalogPage() {
   const [newVendorLabel, setNewVendorLabel] = useState('');
   const [newCategory, setNewCategory] = useState<string>('image');
   const [newDescription, setNewDescription] = useState('');
-  const [newUserVisible, setNewUserVisible] = useState(true);
-  const [newAllowUndiscovered, setNewAllowUndiscovered] = useState(true);
   const [newCallNotes, setNewCallNotes] = useState('');
   const [openDrawerAfterCreate, setOpenDrawerAfterCreate] = useState(true);
   const [creatingModel, setCreatingModel] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
 
   // Delete model modal
   const [deletingTarget, setDeletingTarget] = useState<AdminModelItem | null>(null);
@@ -170,48 +183,68 @@ export function ModelCatalogPage() {
   // Editor drawer & batch JSON modal
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [batchModalOpen, setBatchModalOpen] = useState(false);
-  const [batchJsonText, setBatchJsonText] = useState('');
+  const [batchJsonDraft, setBatchJsonDraft] = useState<string | null>(null);
   const [batchSummary, setBatchSummary] = useState('');
   const [batchSubmitting, setBatchSubmitting] = useState(false);
   const [modalError, setModalError] = useState<string | null>(null);
   const modalVersion = useRef(0);
 
   const loadTemplatesOnly = useCallback(async () => {
-    try {
-      const tplRes = await adminApi.listTemplates();
-      setTemplates(tplRes.items);
-      setDrivers(tplRes.drivers);
-      setCategories(tplRes.categories);
-    } catch {
-      // Handled in main load
-    }
+    const tplRes = await adminApi.listTemplates();
+    setTemplates(tplRes.items);
+    setDrivers(tplRes.drivers);
+    setCategories(tplRes.categories);
   }, []);
 
   const loadData = useCallback(
-    async (refreshFullCatalog = true) => {
+    async (reason: CatalogLoadReason = 'refresh') => {
+      const refreshFullCatalog = reason !== 'filter';
+      const refreshId = refreshFullCatalog ? ++latestCatalogRefresh.current : null;
+      if (reason === 'write' || reason === 'probe') writeAwaitingCatalog.current = true;
+      const followsWrite = refreshFullCatalog && writeAwaitingCatalog.current;
       setLoading(true);
       setError(null);
-      const { catalog, isCurrent } = catalogReader.read(catalogFilters.current, refreshFullCatalog);
+      const { catalog, fullCatalog, isCurrent } = catalogReader.read(
+        catalogFilters.current,
+        refreshFullCatalog,
+      );
       const loadCatalog = catalog.then((result) => {
         if (!isCurrent()) return;
         setSummary(result.summary);
         setItems(result.items);
       });
-      const loadMetadata = Promise.all([adminApi.getProbeStatus(), adminApi.listTemplates()]).then(
-        ([probeRes, tplRes]) => {
-          if (!isCurrent()) return;
-          setProbe(probeRes);
-          setTemplates(tplRes.items);
-          setDrivers(tplRes.drivers);
-          setCategories(tplRes.categories);
-        },
+      const loadMetadata =
+        reason === 'write'
+          ? null
+          : Promise.all([adminApi.getProbeStatus(), adminApi.listTemplates()]).then(
+              ([probeRes, tplRes]) => {
+                if (!isCurrent()) return;
+                setProbe(probeRes);
+                setTemplates(tplRes.items);
+                setDrivers(tplRes.drivers);
+                setCategories(tplRes.categories);
+              },
+            );
+      const [rowsResult, fullResult, metadataResult] = await Promise.allSettled([
+        loadCatalog,
+        refreshFullCatalog ? fullCatalog : null,
+        loadMetadata,
+      ]);
+      const catalogFailure = [rowsResult, fullResult].find(
+        (result) => result.status === 'rejected',
       );
-      try {
-        await Promise.all([loadCatalog, loadMetadata]);
-      } catch (err) {
-        if (isCurrent()) setError(err instanceof Error ? err.message : '加载模型目录失败');
-      } finally {
-        if (isCurrent()) setLoading(false);
+      if (followsWrite && refreshId === latestCatalogRefresh.current) {
+        setCatalogRefreshFailed(Boolean(catalogFailure));
+        writeAwaitingCatalog.current = Boolean(catalogFailure);
+      }
+      if (isCurrent()) {
+        setLoading(false);
+        const failure =
+          (!followsWrite && catalogFailure) ||
+          (metadataResult.status === 'rejected' && metadataResult);
+        if (failure) {
+          setError(failure.reason instanceof Error ? failure.reason.message : '加载模型目录失败');
+        }
       }
     },
     [catalogReader],
@@ -224,14 +257,18 @@ export function ModelCatalogPage() {
       status: statusFilter || undefined,
       visibility: visibilityFilter || undefined,
     };
-    void loadData(false);
+    void loadData('filter');
     return catalogReader.invalidate;
   }, [catalogReader, loadData, keyword, categoryFilter, statusFilter, visibilityFilter]);
 
-  const editingModel = useMemo(
-    () => (editingModelId ? (items.find((i) => i.rawModelId === editingModelId) ?? null) : null),
-    [items, editingModelId],
-  );
+  const editingModel = useMemo(() => {
+    if (!editingModelId) return null;
+    return (
+      items.find((item) => item.rawModelId === editingModelId) ??
+      fullItems?.find((item) => item.rawModelId === editingModelId) ??
+      null
+    );
+  }, [editingModelId, fullItems, items]);
 
   const isChatContextFilterAvailable = categoryFilter === '' || categoryFilter === 'chat';
   const showChatContextBatchMode = categoryFilter === 'chat' || missingChatContextOnly;
@@ -261,6 +298,8 @@ export function ModelCatalogPage() {
   );
 
   const openCandidatesModalWithList = (list: DiscoveryCandidateItem[]) => {
+    modalVersion.current += 1;
+    setImportError(null);
     setCandidates(list);
     const newOnes = list.filter((c) => c.importState === 'new').map((c) => c.rawModelId);
     setSelectedCandidateIds(new Set(newOnes));
@@ -271,11 +310,13 @@ export function ModelCatalogPage() {
   };
 
   const handleProbeDiscover = async (useSaved: boolean) => {
+    if (probing) return;
     setProbing(true);
     setProbeBanner(null);
     setError(null);
+    let result;
     try {
-      const result = await adminApi.discoverOneLink(
+      result = await adminApi.discoverOneLink(
         useSaved
           ? {}
           : {
@@ -283,22 +324,23 @@ export function ModelCatalogPage() {
               saveKey: saveProbeKey,
             },
       );
-      if (result.status === 'connected') {
-        setProbeBanner(
-          `OneLink 探测完成：共发现 ${result.discoveredCount} 个模型（待导入 ${result.newCount} · 已入库 ${result.existingCount} · 已忽略 ${result.ignoredCount}）${
-            result.savedKey ? '，探测 Key 已加密保存' : ''
-          }`,
-        );
-        if (!useSaved) setProbeApiKey('');
-        await loadData();
-        openCandidatesModalWithList(result.candidates);
-      } else {
-        setError(`OneLink 探测失败：${result.error ?? 'UPSTREAM_ERROR'}`);
-      }
     } catch (err) {
       setError(err instanceof Error ? err.message : '探测请求失败');
+      return;
     } finally {
       setProbing(false);
+    }
+    if (result.status === 'connected') {
+      setProbeBanner(
+        `OneLink 探测完成：共发现 ${result.discoveredCount} 个模型（待导入 ${result.newCount} · 已入库 ${result.existingCount} · 已忽略 ${result.ignoredCount}）${
+          result.savedKey ? '，探测 Key 已加密保存' : ''
+        }`,
+      );
+      if (!useSaved) setProbeApiKey('');
+      openCandidatesModalWithList(result.candidates);
+      await loadData('probe');
+    } else {
+      setError(`OneLink 探测失败：${result.error ?? 'UPSTREAM_ERROR'}`);
     }
   };
 
@@ -314,40 +356,49 @@ export function ModelCatalogPage() {
 
   const handleImportSelectedCandidates = async () => {
     const chosen = candidates.filter((c) => selectedCandidateIds.has(c.rawModelId));
-    if (chosen.length === 0) return;
+    if (chosen.length === 0 || importingCandidates) return;
+    const version = modalVersion.current;
     setImportingCandidates(true);
-    setError(null);
+    setImportError(null);
+    const payload = chosen.map((c) => {
+      const overrideCat = candidateCategoryOverrides[c.rawModelId];
+      return {
+        rawModelId: c.rawModelId,
+        vendorLabel: c.suggestedVendor,
+        category: overrideCat !== undefined ? overrideCat || null : c.suggestedCategory,
+        supplierMetadata: c.supplierMetadata,
+      };
+    });
+    let result;
     try {
-      const payload = chosen.map((c) => {
-        const overrideCat = candidateCategoryOverrides[c.rawModelId];
-        return {
-          rawModelId: c.rawModelId,
-          vendorLabel: c.suggestedVendor,
-          category: overrideCat !== undefined ? overrideCat || null : c.suggestedCategory,
-          supplierMetadata: c.supplierMetadata,
-          userVisible: true,
-          allowUndiscovered: false,
-        };
-      });
-      const res = await adminApi.importModels(payload, false);
-      setImportModalOpen(false);
-      setProbeBanner(
-        `已成功导入 ${res.imported} 个模型至平台模型主表（跳过已存在 ${res.skipped} 个）`,
-      );
-      await loadData();
+      result = await adminApi.importModels(payload);
     } catch (err) {
-      setError(err instanceof Error ? err.message : '批量导入模型失败');
+      if (modalVersion.current === version) {
+        setImportError(err instanceof Error ? err.message : '批量导入模型失败');
+      }
+      return;
     } finally {
       setImportingCandidates(false);
     }
+    if (modalVersion.current === version) setImportModalOpen(false);
+    setProbeBanner(
+      `已导入 ${result.imported} 个模型（默认隐藏，待配置并启用路由后上架；跳过已存在 ${result.skipped} 个）`,
+    );
+    await loadData('write');
+  };
+
+  const closeImportModal = () => {
+    modalVersion.current += 1;
+    setImportModalOpen(false);
   };
 
   const handleCreateModelSubmit = async (e: FormEvent) => {
     e.preventDefault();
     const trimmedId = newRawId.trim();
-    if (!trimmedId) return;
+    if (!trimmedId || creatingModel) return;
+    const version = modalVersion.current;
     setCreatingModel(true);
-    setError(null);
+    setCreateError(null);
     try {
       await adminApi.createModel({
         rawModelId: trimmedId,
@@ -355,21 +406,27 @@ export function ModelCatalogPage() {
         vendorLabel: newVendorLabel.trim() || null,
         category: (newCategory as Category) || null,
         description: newDescription.trim() || null,
-        userVisible: newUserVisible,
-        allowUndiscovered: newAllowUndiscovered,
         callNotes: newCallNotes.trim() || null,
       });
-      setCreateModalOpen(false);
-      setProbeBanner(`已新建平台模型 ${trimmedId}`);
-      await loadData();
-      if (openDrawerAfterCreate) {
-        setEditingModelId(trimmedId);
-      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : '新建模型失败');
+      if (modalVersion.current === version) {
+        setCreateError(err instanceof Error ? err.message : '新建模型失败');
+      }
+      return;
     } finally {
       setCreatingModel(false);
     }
+    if (modalVersion.current === version) {
+      setCreateModalOpen(false);
+      if (openDrawerAfterCreate) setEditingModelId(trimmedId);
+    }
+    setProbeBanner(`已新建平台模型 ${trimmedId}（默认隐藏）`);
+    await loadData('write');
+  };
+
+  const closeCreateModal = () => {
+    modalVersion.current += 1;
+    setCreateModalOpen(false);
   };
 
   const handleConfirmDeleteModel = async () => {
@@ -377,25 +434,31 @@ export function ModelCatalogPage() {
     const version = modalVersion.current;
     setDeletingSubmitting(true);
     setModalError(null);
+    let result;
     try {
-      const res = await adminApi.deleteModel(
+      result = await adminApi.deleteModel(
         deletingTarget.rawModelId,
         ignoreFutureOnDelete,
         `Web 后台删除模型 ${deletingTarget.rawModelId}`,
       );
-      setDeletingTarget((current) => (current?.rawModelId === res.rawModelId ? null : current));
-      setItems((current) => current.filter((item) => item.rawModelId !== res.rawModelId));
-      setProbeBanner(
-        `已从平台模型主表删除 ${res.rawModelId}（同步级联删除 ${res.deletedRoutesCount} 条路由，C 端白名单即时隐藏阻断）`,
-      );
-      void loadData();
     } catch (err) {
       if (modalVersion.current === version) {
         setModalError(err instanceof Error ? err.message : '删除模型失败');
       }
+      return;
     } finally {
       setDeletingSubmitting(false);
     }
+    if (modalVersion.current === version) setDeletingTarget(null);
+    setItems((current) => current.filter((item) => item.rawModelId !== result.rawModelId));
+    setFullItems(
+      (current) => current?.filter((item) => item.rawModelId !== result.rawModelId) ?? null,
+    );
+    setEditingModelId((current) => (current === result.rawModelId ? null : current));
+    setProbeBanner(
+      `已从平台模型主表删除 ${result.rawModelId}（同步级联删除 ${result.deletedRoutesCount} 条路由，C 端白名单即时隐藏阻断）`,
+    );
+    await loadData('write');
   };
 
   const closeDeleteModal = () => {
@@ -406,23 +469,26 @@ export function ModelCatalogPage() {
   const handleClearSavedKey = async () => {
     try {
       await adminApi.clearProbeKey();
-      setProbeBanner('已清除服务端保存的加密探测 Key');
-      await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : '清除探测 Key 失败');
+      return;
     }
+    setProbeBanner('已清除服务端保存的加密探测 Key');
+    await loadData('probe');
   };
 
   const handleQuickToggleVisibility = async (item: AdminModelItem) => {
+    setError(null);
     try {
       await adminApi.updateModel({
         rawModelId: item.rawModelId,
         userVisible: !item.policy.userVisible,
       });
-      await loadData();
     } catch (err) {
       setError(err instanceof Error ? err.message : '切换可见性失败');
+      return;
     }
+    await loadData('write');
   };
 
   const handlePlatformDefaultChange = async (
@@ -432,24 +498,42 @@ export function ModelCatalogPage() {
     if (savingDefault) return false;
     setSavingDefault(true);
     setDefaultError(null);
+    let result;
     try {
-      const result = await adminApi.setPlatformDefault(usage, rawModelId);
-      setPlatformDefaults(result.platformDefaults);
-      await loadData();
-      return true;
+      result = await adminApi.setPlatformDefault(usage, rawModelId);
     } catch (err) {
       setDefaultError(err instanceof Error ? err.message : '更新平台默认模型失败');
       return false;
     } finally {
       setSavingDefault(false);
     }
+    setPlatformDefaults(result.platformDefaults);
+    void loadData('write');
+    return true;
   };
+
+  const exportItems = fullCatalogPending || fullCatalogError !== null ? null : fullItems;
+  const exportCatalogError = fullCatalogPending ? null : fullCatalogError;
+  const exportedRoutesJson = useMemo(() => {
+    if (!batchModalOpen || exportItems === null) return '';
+    const routes = exportItems.flatMap((item) =>
+      [
+        item.chatRoute,
+        item.imageRoute,
+        item.videoRoute,
+        ...item.audioRoutes.map(({ route }) => route),
+      ].filter((route) => route !== null),
+    );
+    return JSON.stringify(routes, null, 2);
+  }, [batchModalOpen, exportItems]);
+  const batchJsonText = batchJsonDraft ?? exportedRoutesJson;
 
   const handleBatchImport = async () => {
     if (batchSubmitting) return;
     const version = modalVersion.current;
     setBatchSubmitting(true);
     setModalError(null);
+    let result;
     try {
       const parsed = JSON.parse(batchJsonText) as unknown;
       const list = Array.isArray(parsed)
@@ -459,24 +543,25 @@ export function ModelCatalogPage() {
             Array.isArray((parsed as { routes?: unknown[] }).routes)
           ? (parsed as { routes: unknown[] }).routes
           : [parsed];
-      const res = await adminApi.publishBatchRoutes(
+      result = await adminApi.publishBatchRoutes(
         list,
         batchSummary.trim() || 'Web 后台批量导入路由',
       );
-      if (modalVersion.current === version) setBatchModalOpen(false);
-      setProbeBanner(
-        `批量发布完成：新增 ${res.inserted} 条，更新 ${res.updated} 条，未变化 ${res.unchanged} 条`,
-      );
-      void loadData();
     } catch (err) {
       if (modalVersion.current === version) {
         setModalError(
           err instanceof Error ? err.message : '批量导入失败，请核对 JSON 格式与路由字段',
         );
       }
+      return;
     } finally {
       setBatchSubmitting(false);
     }
+    if (modalVersion.current === version) setBatchModalOpen(false);
+    setProbeBanner(
+      `批量发布完成：新增 ${result.inserted} 条，更新 ${result.updated} 条，未变化 ${result.unchanged} 条`,
+    );
+    await loadData('write');
   };
 
   const closeBatchModal = () => {
@@ -484,12 +569,8 @@ export function ModelCatalogPage() {
     setBatchModalOpen(false);
   };
 
-  const openExportRoutes = () => {
-    const exported = items.flatMap((i) => [
-      ...(i.chatRoute ? [i.chatRoute] : []),
-      ...(i.imageRoute ? [i.imageRoute] : []),
-    ]);
-    setBatchJsonText(JSON.stringify(exported, null, 2));
+  const openBatchRoutes = () => {
+    setBatchJsonDraft(null);
     setBatchSummary('');
     modalVersion.current += 1;
     setModalError(null);
@@ -517,6 +598,20 @@ export function ModelCatalogPage() {
     });
   }, [candidates, candidateTab, candidateSearch]);
 
+  const catalogRefreshAlert = catalogRefreshFailed && (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center gap-2 rounded-lg bg-amber-50 border border-amber-200 px-3.5 py-2 text-xs text-amber-900"
+    >
+      <span>写入已生效，但目录刷新失败，请点击刷新</span>
+      {(editingModel || importModalOpen) && (
+        <button type="button" onClick={() => void loadData()} className="underline cursor-pointer">
+          刷新
+        </button>
+      )}
+    </div>
+  );
+
   return (
     <div className="space-y-5">
       <PlatformDefaultsCard
@@ -530,14 +625,13 @@ export function ModelCatalogPage() {
 
       {/* KPI Summary Cards */}
       {summary && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
           {[
             { label: '平台主表模型总数', value: summary.totalModels, tone: 'text-slate-900' },
             { label: '探测/用户发现命中', value: summary.benchmarkModels, tone: 'text-indigo-700' },
             { label: '已启用路由', value: summary.configuredEnabled, tone: 'text-emerald-700' },
             { label: '待配置路由', value: summary.pendingRoutes, tone: 'text-amber-700' },
             { label: '对用户隐藏屏蔽', value: summary.hiddenFromUsers, tone: 'text-rose-700' },
-            { label: '隐藏补录型号', value: summary.curatedUndiscovered, tone: 'text-violet-700' },
           ].map((card) => (
             <div
               key={card.label}
@@ -581,7 +675,7 @@ export function ModelCatalogPage() {
             ) : null}
             <button
               type="button"
-              onClick={openExportRoutes}
+              onClick={openBatchRoutes}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 cursor-pointer"
             >
               <FileJson className="h-3.5 w-3.5" /> 批量导入/导出路由
@@ -589,6 +683,8 @@ export function ModelCatalogPage() {
             <button
               type="button"
               onClick={() => {
+                modalVersion.current += 1;
+                setCreateError(null);
                 setNewRawId('');
                 setNewDisplayLabel('');
                 setNewVendorLabel('');
@@ -659,6 +755,7 @@ export function ModelCatalogPage() {
             <span>{probeBanner}</span>
           </div>
         )}
+        {!editingModel && !importModalOpen && catalogRefreshAlert}
         {error && (
           <div
             role="alert"
@@ -737,13 +834,12 @@ export function ModelCatalogPage() {
 
         <select
           value={visibilityFilter}
-          onChange={(e) => setVisibilityFilter(e.target.value)}
+          onChange={(e) => setVisibilityFilter(e.target.value as typeof visibilityFilter)}
           className="px-3 py-2 text-xs bg-white rounded-lg border border-slate-200"
         >
           <option value="">全部可见性</option>
           <option value="visible">向普通用户开放可见</option>
           <option value="hidden">已对用户隐藏屏蔽</option>
-          <option value="curated">隐藏补录型号</option>
         </select>
 
         <button
@@ -858,7 +954,12 @@ export function ModelCatalogPage() {
                 </tr>
               ) : (
                 displayedItems.map((item) => {
-                  const routeMetas = [item.chatRouteMeta, item.imageRouteMeta, item.videoRouteMeta];
+                  const routeMetas = [
+                    item.chatRouteMeta,
+                    item.imageRouteMeta,
+                    item.videoRouteMeta,
+                    ...item.audioRoutes,
+                  ];
                   const hasEnabled = routeMetas.some((route) => route?.enabled);
                   const hasAnyRoute = routeMetas.some(Boolean);
                   const effectiveDesc =
@@ -921,11 +1022,6 @@ export function ModelCatalogPage() {
                           {vendorText && (
                             <span className="px-2 py-0.5 rounded bg-slate-100 font-mono text-slate-500 text-[11px]">
                               {vendorText}
-                            </span>
-                          )}
-                          {item.policy.allowUndiscovered && (
-                            <span className="px-2 py-0.5 rounded bg-violet-100 text-violet-700 text-[11px] font-medium">
-                              隐藏补录
                             </span>
                           )}
                           <PlatformDefaultBadges item={item} platformDefaults={platformDefaults} />
@@ -1002,10 +1098,38 @@ export function ModelCatalogPage() {
                                 </div>
                               </div>
                             )}
+                            {item.audioRoutes.map(
+                              ({
+                                operation,
+                                route,
+                                enabled,
+                                declarationVersion,
+                                verifiedUserCount,
+                              }) => (
+                                <div key={operation}>
+                                  <span
+                                    className={`inline-block px-2 py-0.5 rounded text-[11px] font-medium ${
+                                      enabled
+                                        ? 'bg-emerald-100 text-emerald-800'
+                                        : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    {OPERATION_LABELS[operation]} v{declarationVersion} ·{' '}
+                                    {enabled ? '已启用' : '已停用'}
+                                  </span>
+                                  <div className="text-slate-700 mt-1 leading-relaxed">
+                                    {String(route.driver)} · {String(route.submitPath)} ·{' '}
+                                    {verifiedUserCount} 账号实测
+                                  </div>
+                                </div>
+                              ),
+                            )}
                           </>
                         ) : (
                           <span className="inline-block px-2 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium">
-                            待配置平台路由 (ADAPTER_PENDING)
+                            {item.category === 'music'
+                              ? '音乐生成未接入'
+                              : '待配置平台路由 (ADAPTER_PENDING)'}
                           </span>
                         )}
 
@@ -1040,7 +1164,11 @@ export function ModelCatalogPage() {
                           {item.userDiscoveredCount} 账号发现 ·{' '}
                           {item.userVerifiedChatCount +
                             item.userVerifiedImageCount +
-                            item.userVerifiedVideoCount}{' '}
+                            item.userVerifiedVideoCount +
+                            item.audioRoutes.reduce(
+                              (total, route) => total + route.verifiedUserCount,
+                              0,
+                            )}{' '}
                           账号实测
                         </div>
                       </td>
@@ -1091,20 +1219,25 @@ export function ModelCatalogPage() {
 
       {/* Modal 1: OneLink Candidate Preview & Selective Import */}
       {importModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4 py-6">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="model-import-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4 py-6"
+        >
           <div className="w-full max-w-4xl max-h-[88vh] rounded-2xl bg-white border border-slate-200 shadow-2xl flex flex-col overflow-hidden">
             <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50/80">
               <div>
-                <h3 className="text-base font-semibold text-slate-900">
+                <h3 id="model-import-title" className="text-base font-semibold text-slate-900">
                   勾选导入 OneLink 上游模型至平台模型主表
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  仅被导入主表且开启可见的模型才会向普通 C 端用户开放；未导入模型默认拦截隐藏
+                  导入的模型默认隐藏。请先发布并启用路由，再上架。
                 </p>
               </div>
               <button
                 type="button"
-                onClick={() => setImportModalOpen(false)}
+                onClick={closeImportModal}
                 className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X className="h-5 w-5" />
@@ -1255,6 +1388,19 @@ export function ModelCatalogPage() {
               )}
             </div>
 
+            {(importError || catalogRefreshAlert) && (
+              <div className="px-6 py-2 space-y-2">
+                {importError && (
+                  <p
+                    role="alert"
+                    className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700"
+                  >
+                    {importError}
+                  </p>
+                )}
+                {catalogRefreshAlert}
+              </div>
+            )}
             <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between text-xs">
               <span className="text-slate-600">
                 已勾选 <strong className="text-indigo-700">{selectedCandidateIds.size}</strong>{' '}
@@ -1263,7 +1409,7 @@ export function ModelCatalogPage() {
               <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => setImportModalOpen(false)}
+                  onClick={closeImportModal}
                   className="px-3.5 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-700 cursor-pointer"
                 >
                   稍后处理
@@ -1286,16 +1432,23 @@ export function ModelCatalogPage() {
 
       {/* Modal 2: Create Platform Model */}
       {createModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="model-create-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 px-4"
+        >
           <form
             onSubmit={handleCreateModelSubmit}
             className="w-full max-w-lg rounded-2xl bg-white border border-slate-200 shadow-xl p-6 space-y-4 text-xs"
           >
             <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold text-slate-900">新建平台模型</h3>
+              <h3 id="model-create-title" className="text-base font-semibold text-slate-900">
+                新建平台模型
+              </h3>
               <button
                 type="button"
-                onClick={() => setCreateModalOpen(false)}
+                onClick={closeCreateModal}
                 className="p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
               >
                 <X className="h-4 w-4" />
@@ -1384,24 +1537,7 @@ export function ModelCatalogPage() {
             </div>
 
             <div className="space-y-2 pt-1">
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={newUserVisible}
-                  onChange={(e) => setNewUserVisible(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                />
-                <span>向普通用户开放白名单可见 (`userVisible`)</span>
-              </label>
-              <label className="flex items-center gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={newAllowUndiscovered}
-                  onChange={(e) => setNewAllowUndiscovered(e.target.checked)}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                />
-                <span>作为上游未列出的隐藏补录型号向有效 Key 用户开放 (`allowUndiscovered`)</span>
-              </label>
+              <p className="text-slate-600">新建模型默认隐藏。请先发布并启用路由，再上架。</p>
               <label className="flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
@@ -1413,10 +1549,19 @@ export function ModelCatalogPage() {
               </label>
             </div>
 
+            {createError && (
+              <p
+                role="alert"
+                className="rounded-lg bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700"
+              >
+                {createError}
+              </p>
+            )}
+
             <div className="flex justify-end gap-2 pt-2">
               <button
                 type="button"
-                onClick={() => setCreateModalOpen(false)}
+                onClick={closeCreateModal}
                 className="px-3.5 py-1.5 rounded-lg border border-slate-300 text-slate-700 cursor-pointer"
               >
                 取消
@@ -1500,14 +1645,26 @@ export function ModelCatalogPage() {
                 关闭
               </button>
             </div>
-            <p className="text-xs text-slate-500">
-              默认展示当前全部已配置路由的规范化
-              JSON，可直接复制备份，或粘贴新路由数组一键校验发布（单批最多 500 条）。
-            </p>
+            {exportItems === null ? (
+              <p
+                role={exportCatalogError === null ? 'status' : 'alert'}
+                className="text-xs text-amber-800"
+              >
+                {exportCatalogError === null
+                  ? '正在加载完整目录，暂无法导出。仍可粘贴待导入的路由。'
+                  : `完整目录加载失败（${exportCatalogError}），暂无法导出。请刷新目录后重试。`}
+              </p>
+            ) : (
+              <p className="text-xs text-slate-500">
+                默认展示当前全部已配置路由的规范化
+                JSON，可直接复制备份，或粘贴新路由数组一键校验发布（单批最多 500 条）。
+              </p>
+            )}
             <textarea
+              aria-label="批量模型路由 JSON"
               rows={14}
               value={batchJsonText}
-              onChange={(e) => setBatchJsonText(e.target.value)}
+              onChange={(e) => setBatchJsonDraft(e.target.value)}
               className="w-full font-mono text-xs p-3.5 rounded-xl bg-slate-950 text-slate-100 border border-slate-800 outline-none"
             />
             <input
@@ -1561,21 +1718,25 @@ export function ModelCatalogPage() {
             setBatchContextModalOpen(false);
             setSelectedChatModelIds(new Set());
             setProbeBanner(msg);
-            void loadData();
+            void loadData('write');
           }}
         />
       )}
 
       {/* Slide-over Route & Model Drawer */}
-      <RouteEditorDrawer
-        model={editingModel}
-        templates={templates}
-        drivers={drivers}
-        categories={categories}
-        onClose={() => setEditingModelId(null)}
-        onSaved={() => void loadData()}
-        onTemplateSaved={() => void loadTemplatesOnly()}
-      />
+      {editingModel && (
+        <RouteEditorDrawer
+          key={editingModel.rawModelId}
+          model={editingModel}
+          templates={templates}
+          drivers={drivers}
+          categories={categories}
+          catalogRefreshAlert={catalogRefreshAlert}
+          onClose={() => setEditingModelId(null)}
+          onSaved={() => void loadData('write')}
+          onTemplateSaved={loadTemplatesOnly}
+        />
+      )}
     </div>
   );
 }

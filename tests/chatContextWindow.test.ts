@@ -27,7 +27,6 @@ function makeModel(overrides: Partial<AdminModelItem> = {}): AdminModelItem {
     userVerifiedVideoCount: 0,
     policy: {
       userVisible: true,
-      allowUndiscovered: false,
       displayLabel: null,
       callNotes: null,
       updatedBy: null,
@@ -52,6 +51,7 @@ function makeModel(overrides: Partial<AdminModelItem> = {}): AdminModelItem {
     },
     imageRoute: null,
     videoRoute: null,
+    audioRoutes: [],
     chatRouteMeta: {
       enabled: true,
       declarationVersion: 1,
