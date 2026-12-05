@@ -73,6 +73,7 @@ export interface AudioRouteView {
   readonly operation: Extract<ProviderOperation, `audio.${string}`>;
   readonly route: Record<string, unknown>;
   readonly enabled: boolean;
+  readonly runtimeAvailable?: boolean;
   readonly declarationVersion: number;
   readonly verifiedUserCount: number;
   readonly updatedAt: string;
@@ -105,7 +106,7 @@ export interface AdminModelItem {
   updatedAt: string;
 }
 
-export type PlatformDefaultUsage = 'chat' | 'image' | 'video';
+export type PlatformDefaultUsage = 'chat' | 'image' | 'video' | 'voice' | 'music';
 
 export interface AdminPlatformDefaultItem {
   usage: PlatformDefaultUsage;

@@ -14,11 +14,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ModelCatalogPage } from '../src/components/ModelCatalogPage';
 import { RouteEditorDrawer } from '../src/components/RouteEditorDrawer';
 import { BatchChatContextModal } from '../src/components/BatchChatContextModal';
-import { PlatformDefaultActions } from '../src/components/PlatformDefaultsCard';
+import {
+  PlatformDefaultActions,
+  PlatformDefaultsCard,
+} from '../src/components/PlatformDefaultsCard';
 import type {
   AdminModelItem,
   AdminPlatformDefaultItem,
   DiscoveryCandidateItem,
+  PlatformDefaultUsage,
   ProbeStatus,
 } from '../src/types';
 
@@ -175,6 +179,16 @@ async function mountPage() {
   view();
   await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(modelId));
   return view;
+}
+
+function defaultSettingsView(view: () => ReactNode, label: string) {
+  const frame = new HookFrame();
+  return () => {
+    const card = PlatformDefaultsCard(component(view(), PlatformDefaultsCard));
+    const settings = element(card, (node) => node.props.label === label);
+    const renderSettings = settings.type as (props: typeof settings.props) => ReactNode;
+    return frame.render(() => renderSettings(settings.props));
+  };
 }
 
 function setFilter(view: () => ReactNode, query: string) {
@@ -597,6 +611,148 @@ describe('model catalog administration', () => {
         body: { usage: 'chat', rawModelId: modelId },
       },
     ]);
+  });
+
+  const usageFixtures = [
+    ['chat', '对话', { chatRoute: model.chatRoute, chatRouteMeta: model.chatRouteMeta }],
+    ['image', '图片', { imageRouteMeta: model.chatRouteMeta }],
+    ['video', '视频', { videoRouteMeta: model.chatRouteMeta }],
+    [
+      'voice',
+      '语音',
+      {
+        audioRoutes: [
+          {
+            operation: 'audio.tts',
+            enabled: true,
+            runtimeAvailable: true,
+            route: {},
+            declarationVersion: 1,
+            verifiedUserCount: 0,
+            updatedAt: timestamp,
+          },
+        ],
+      },
+    ],
+    ['music', '音乐', { policy: { ...model.policy, userVisible: false } }],
+  ] as const satisfies readonly (readonly [
+    PlatformDefaultUsage,
+    string,
+    Partial<AdminModelItem>,
+  ])[];
+
+  it.each(usageFixtures)(
+    'sets, switches, reloads and clears the %s default from the complete catalog',
+    async (usage, label, fields) => {
+      const targets = ['first', 'replacement'].map((id): AdminModelItem => ({
+        ...model,
+        rawModelId: `fixture/${usage}/${id}`,
+        displayLabel: null,
+        category: usage,
+        chatRoute: null,
+        chatRouteMeta: null,
+        ...fields,
+      }));
+      const emptyDefaults = usageFixtures.map(([defaultUsage]): AdminPlatformDefaultItem => ({
+        usage: defaultUsage,
+        rawModelId: null,
+        modelRef: null,
+        displayLabel: null,
+        updatedBy: null,
+        updatedAt: null,
+      }));
+      let defaults = emptyDefaults;
+      const confirm = (item: AdminModelItem | undefined) => {
+        defaults = emptyDefaults.map((entry) =>
+          item && entry.usage === usage
+            ? {
+                ...entry,
+                rawModelId: item.rawModelId,
+                modelRef: `onelink:${item.rawModelId}`,
+                displayLabel: `写回 ${item.rawModelId}`,
+                updatedBy: 'fixture-admin',
+                updatedAt: timestamp,
+              }
+            : entry,
+        );
+        return json({ platformDefaults: defaults });
+      };
+      const put = vi
+        .fn()
+        .mockImplementationOnce(() => confirm(targets[0]))
+        .mockImplementationOnce(() => confirm(targets[1]))
+        .mockImplementationOnce(() => confirm(undefined));
+      const requests = mockRequests({ 'PUT /models/defaults': put });
+      requests.reads.full = () => catalog([model, ...targets], defaults);
+      requests.reads.filtered = () => catalog([], defaults);
+
+      const view = await mountPage();
+      const settings = defaultSettingsView(view, label);
+      setFilter(view, 'no-matching-model');
+      await vi.waitFor(() => expect(requests.catalogGets()).toHaveLength(2));
+
+      for (const target of targets) {
+        const select = element(settings(), (node) => node.type === 'select');
+        expect(renderToStaticMarkup(select)).toContain(target.rawModelId);
+        fire(select, 'onChange', { target: { value: target.rawModelId } });
+        expect(button(settings(), '设为默认').props.disabled).toBe(false);
+        fire(
+          element(settings(), (node) => node.type === 'form'),
+          'onSubmit',
+          { preventDefault: vi.fn() },
+        );
+        await vi.waitFor(() =>
+          expect(renderToStaticMarkup(settings())).toContain(`写回 ${target.rawModelId}`),
+        );
+        expect(element(settings(), (node) => node.type === 'select').props.value).toBe('');
+      }
+
+      const reopened = defaultSettingsView(await mountPage(), label);
+      expect(renderToStaticMarkup(reopened())).toContain(`写回 ${targets[1].rawModelId}`);
+      fire(button(reopened(), '清空'), 'onClick');
+      await vi.waitFor(() => expect(renderToStaticMarkup(reopened())).toContain('未设置'));
+      expect(button(reopened(), '清空').props.disabled).toBe(true);
+
+      const afterClear = defaultSettingsView(await mountPage(), label);
+      expect(renderToStaticMarkup(afterClear())).toContain('未设置');
+      expect(requests.writes()).toEqual(
+        [...targets.map((target) => target.rawModelId), null].map((rawModelId) => ({
+          path: '/api/v1/admin/models/defaults',
+          method: 'PUT',
+          body: { usage, rawModelId },
+        })),
+      );
+    },
+  );
+
+  it('reports a stale music category conflict and keeps the attempted model selected', async () => {
+    const music = { ...model, category: 'music' as const };
+    const requests = mockRequests({
+      'PUT /models/defaults': () => json({ error: { code: 'MODEL_USAGE_UNSUPPORTED' } }, 409),
+    });
+    requests.reads.full = () => catalog([music]);
+    const view = await mountPage();
+    const settings = defaultSettingsView(view, '音乐');
+    fire(
+      element(settings(), (node) => node.type === 'select'),
+      'onChange',
+      {
+        target: { value: music.rawModelId },
+      },
+    );
+    fire(
+      element(settings(), (node) => node.type === 'form'),
+      'onSubmit',
+      { preventDefault: vi.fn() },
+    );
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(view())).toContain('请选择分类为「音乐」的目录模型'),
+    );
+    expect(element(settings(), (node) => node.type === 'select').props.value).toBe(
+      music.rawModelId,
+    );
+    expect(renderToStaticMarkup(settings())).toContain('未设置');
+    expect(requests.catalogGets()).toHaveLength(1);
   });
 
   it.each(['POST', 'DELETE'] as const)(

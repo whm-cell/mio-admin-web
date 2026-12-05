@@ -3,16 +3,29 @@ import type { FormEvent } from 'react';
 import type { AdminModelItem, AdminPlatformDefaultItem, PlatformDefaultUsage } from '../types';
 import { readChatContextWindow } from './chatContextWindow';
 
-const PLATFORM_DEFAULT_USAGES: readonly { usage: PlatformDefaultUsage; label: string }[] = [
+const PLATFORM_DEFAULT_USAGES: readonly {
+  usage: PlatformDefaultUsage;
+  label: string;
+  description?: string;
+}[] = [
   { usage: 'chat', label: '对话' },
   { usage: 'image', label: '图片' },
   { usage: 'video', label: '视频' },
+  { usage: 'voice', label: '语音', description: '用于文字转语音（配音）。' },
+  { usage: 'music', label: '音乐', description: '仅供管理端记录，支持隐藏或无路由的音乐模型。' },
 ];
 
 const HIDDEN_MODEL_REASON = '模型已隐藏，尚未上架';
 
 function platformDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsage): string | null {
+  if (usage === 'music') return item.category === 'music' ? null : '仅适用于音乐分类模型';
   if (!item.policy.userVisible) return HIDDEN_MODEL_REASON;
+  if (usage === 'voice') {
+    const tts = item.audioRoutes.find(({ operation }) => operation === 'audio.tts');
+    if (!tts) return '尚未配置配音路由（audio.tts）';
+    if (!tts.enabled) return '配音路由未启用';
+    return tts.runtimeAvailable === true ? null : '配音路由运行未就绪';
+  }
   const route = item[`${usage}RouteMeta`];
   if (route?.enabled !== true) return route ? '路由未启用' : '尚未配置路由';
   if (usage === 'chat' && readChatContextWindow(item.chatRoute) === null) {
@@ -59,11 +72,12 @@ export function PlatformDefaultActions({
   saving,
   onChange,
 }: PlatformDefaultRowProps & { saving: boolean; onChange: ChangeDefault }) {
-  const usageStates = PLATFORM_DEFAULT_USAGES.map(({ usage, label }) => ({
-    usage,
-    label,
-    blocker: platformDefaultBlocker(item, usage),
-  }));
+  const usageStates = PLATFORM_DEFAULT_USAGES.filter(({ usage }) => {
+    if (item.category === usage) return true;
+    if (usage === 'music') return false;
+    if (usage === 'voice') return item.audioRoutes.length > 0;
+    return item[`${usage}RouteMeta`] !== null;
+  }).map(({ usage, label }) => ({ usage, label, blocker: platformDefaultBlocker(item, usage) }));
   const availableUsages = usageStates.filter(
     ({ usage, blocker }) =>
       blocker === null &&
@@ -72,15 +86,13 @@ export function PlatformDefaultActions({
         (entry) => entry.usage === usage && entry.rawModelId === item.rawModelId,
       ),
   );
-  const relevantUsages = usageStates.filter(
-    ({ usage }) => item.category === usage || item[`${usage}RouteMeta`],
-  );
   const modelBlocker =
-    usageStates.find(({ blocker }) => blocker === HIDDEN_MODEL_REASON)?.blocker ??
-    (relevantUsages.length === 0 ? '没有适用的已启用路由' : null);
-  const blockedUsages = modelBlocker
-    ? []
-    : relevantUsages.filter(({ blocker }) => blocker !== null);
+    !item.policy.userVisible && item.category !== 'music'
+      ? HIDDEN_MODEL_REASON
+      : usageStates.length === 0
+        ? '没有适用的已启用路由'
+        : null;
+  const blockedUsages = modelBlocker ? [] : usageStates.filter(({ blocker }) => blocker !== null);
   if (availableUsages.length === 0 && !modelBlocker && blockedUsages.length === 0) return null;
 
   return (
@@ -123,13 +135,21 @@ interface PlatformDefaultsCardProps {
 
 interface UsageSettingsProps {
   label: string;
+  description?: string;
   current: AdminPlatformDefaultItem | undefined;
   candidates: AdminModelItem[] | null;
   saving: boolean;
   onChange: (rawModelId: string | null) => Promise<boolean>;
 }
 
-function UsageSettings({ label, current, candidates, saving, onChange }: UsageSettingsProps) {
+function UsageSettings({
+  label,
+  description,
+  current,
+  candidates,
+  saving,
+  onChange,
+}: UsageSettingsProps) {
   const [selection, setSelection] = useState('');
   const selectedModel = candidates?.find((item) => item.rawModelId === selection);
   const canSetDefault = !saving && selectedModel && selection !== current?.rawModelId;
@@ -146,9 +166,12 @@ function UsageSettings({ label, current, candidates, saving, onChange }: UsageSe
   return (
     <form
       onSubmit={submit}
-      className="flex flex-col space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3"
+      className="flex min-w-0 flex-col space-y-2 rounded-lg border border-slate-200 bg-slate-50/70 p-3"
     >
-      <div className="text-xs font-semibold text-slate-900">{label}</div>
+      <div>
+        <div className="text-xs font-semibold text-slate-900">{label}</div>
+        {description && <p className="mt-1 text-[11px] text-slate-500">{description}</p>}
+      </div>
       <div aria-live="polite" className="min-h-12 flex-1 text-xs text-slate-600">
         当前默认：{' '}
         {current?.rawModelId ? (
@@ -235,7 +258,7 @@ export function PlatformDefaultsCard({
     <section
       aria-labelledby="platform-defaults-title"
       aria-busy={saving}
-      className="space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
+      className="@container space-y-3 rounded-xl border border-slate-200 bg-white p-4 shadow-2xs"
     >
       <h2 id="platform-defaults-title" className="text-sm font-semibold text-slate-900">
         平台默认模型
@@ -257,11 +280,12 @@ export function PlatformDefaultsCard({
         </p>
       )}
       {platformDefaults ? (
-        <div className="grid gap-3 md:grid-cols-3">
-          {PLATFORM_DEFAULT_USAGES.map(({ usage, label }) => (
+        <div className="grid gap-3 @sm:grid-cols-2 @2xl:grid-cols-3 @min-[58rem]:grid-cols-5">
+          {PLATFORM_DEFAULT_USAGES.map(({ usage, label, description }) => (
             <UsageSettings
               key={usage}
               label={label}
+              description={description}
               current={platformDefaults.find((entry) => entry.usage === usage)}
               candidates={
                 items && !candidatesError

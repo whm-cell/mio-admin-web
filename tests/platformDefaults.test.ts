@@ -7,7 +7,12 @@ import {
   PlatformDefaultBadges,
   PlatformDefaultsCard,
 } from '../src/components/PlatformDefaultsCard';
-import type { AdminModelItem, AdminPlatformDefaultItem, RouteMeta } from '../src/types';
+import type {
+  AdminModelItem,
+  AdminPlatformDefaultItem,
+  AudioRouteView,
+  RouteMeta,
+} from '../src/types';
 
 const timestamp = '2026-12-04T00:00:00.000Z';
 const enabledRoute: RouteMeta = {
@@ -63,6 +68,19 @@ function makeModel(rawModelId: string, overrides: Partial<AdminModelItem> = {}):
   };
 }
 
+function audioRoute(overrides: Partial<AudioRouteView> = {}): AudioRouteView {
+  return {
+    operation: 'audio.tts',
+    route: {},
+    enabled: true,
+    runtimeAvailable: true,
+    declarationVersion: 1,
+    verifiedUserCount: 0,
+    updatedAt: timestamp,
+    ...overrides,
+  };
+}
+
 describe('platform default eligibility', () => {
   it.each([
     [undefined, true],
@@ -112,7 +130,7 @@ describe('platform default eligibility', () => {
     ).toBe(false);
   });
 
-  it('checks each usage independently and excludes all hidden models', () => {
+  it('checks each route independently and excludes hidden models from runtime defaults', () => {
     const configured = makeModel('sample-multimodal', {
       chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
       chatRouteMeta: enabledRoute,
@@ -149,10 +167,43 @@ describe('platform default eligibility', () => {
     expect(isPlatformDefaultCandidate(hidden, 'image')).toBe(false);
     expect(isPlatformDefaultCandidate(hidden, 'video')).toBe(false);
   });
+
+  it('requires a visible, enabled, runtime-ready TTS route independently of category', () => {
+    const ready = makeModel('sample-voice', { category: 'chat', audioRoutes: [audioRoute()] });
+    expect(isPlatformDefaultCandidate(ready, 'voice')).toBe(true);
+    expect(
+      isPlatformDefaultCandidate(
+        { ...ready, policy: { ...ready.policy, userVisible: false } },
+        'voice',
+      ),
+    ).toBe(false);
+
+    for (const overrides of [
+      { operation: 'audio.clone' },
+      { operation: 'audio.voices.list' },
+      { enabled: false },
+      { runtimeAvailable: false },
+      { runtimeAvailable: undefined },
+    ] satisfies Partial<AudioRouteView>[]) {
+      expect(
+        isPlatformDefaultCandidate({ ...ready, audioRoutes: [audioRoute(overrides)] }, 'voice'),
+      ).toBe(false);
+    }
+  });
+
+  it('accepts hidden and unrouted music directory entries and requires the music category', () => {
+    const entry = makeModel('sample-music', { category: 'music' });
+    const hidden = { ...entry, policy: { ...entry.policy, userVisible: false } };
+    expect(isPlatformDefaultCandidate(entry, 'music')).toBe(true);
+    expect(isPlatformDefaultCandidate(hidden, 'music')).toBe(true);
+    expect(isPlatformDefaultCandidate({ ...entry, category: null }, 'music')).toBe(false);
+    expect(isPlatformDefaultCandidate({ ...entry, category: 'voice' }, 'music')).toBe(false);
+  });
 });
 
 describe('PlatformDefaultsCard', () => {
   it('shows server defaults and offers choices only for the respective eligible usage', () => {
+    const music = makeModel('sample-music', { category: 'music' });
     const html = renderToStaticMarkup(
       createElement(PlatformDefaultsCard, {
         items: [
@@ -177,18 +228,17 @@ describe('PlatformDefaultsCard', () => {
           makeModel('sample-unconfigured', { chatRouteMeta: enabledRoute }),
           makeModel('sample-voice', {
             category: 'voice',
-            audioRoutes: [
-              {
-                operation: 'audio.tts',
-                route: {},
-                enabled: true,
-                declarationVersion: 1,
-                verifiedUserCount: 0,
-                updatedAt: timestamp,
-              },
-            ],
+            audioRoutes: [audioRoute()],
           }),
-          makeModel('sample-music', { category: 'music' }),
+          makeModel('sample-voice-clone', {
+            category: 'voice',
+            audioRoutes: [audioRoute({ operation: 'audio.clone' })],
+          }),
+          makeModel('sample-voice-pending', {
+            category: 'voice',
+            audioRoutes: [audioRoute({ runtimeAvailable: false })],
+          }),
+          { ...music, policy: { ...music.policy, userVisible: false } },
         ],
         platformDefaults: [videoDefault],
         candidatesError: null,
@@ -211,12 +261,22 @@ describe('PlatformDefaultsCard', () => {
     );
     expect(html).not.toContain('sample-unconfigured');
     expect(html).not.toContain('veo-3.1');
-    expect(html).not.toContain('sample-voice');
-    expect(html).not.toContain('sample-music');
-    expect(html.match(/<select /g)).toHaveLength(3);
+    const voiceChoices = html.match(/aria-label="语音默认模型"[^>]*>(.*?)<\/select>/)?.[1];
+    expect(voiceChoices).toContain('value="sample-voice"');
+    expect(voiceChoices).not.toContain('sample-voice-clone');
+    expect(voiceChoices).not.toContain('sample-voice-pending');
+    expect(voiceChoices).not.toContain('sample-music');
+    const musicChoices = html.match(/aria-label="音乐默认模型"[^>]*>(.*?)<\/select>/)?.[1];
+    expect(musicChoices).toContain('value="sample-music"');
+    expect(musicChoices).not.toContain('sample-voice');
+    expect(html).toContain('用于文字转语音（配音）。');
+    expect(html).toContain('仅供管理端记录，支持隐藏或无路由的音乐模型。');
+    expect(
+      [...html.matchAll(/<select aria-label="(.*?)默认模型"/g)].map(([, label]) => label),
+    ).toEqual(['对话', '图片', '视频', '语音', '音乐']);
   });
 
-  it('styles the three usages and shows update metadata only for configured defaults', () => {
+  it('styles the five usages and shows update metadata only for configured defaults', () => {
     const html = renderToStaticMarkup(
       createElement(PlatformDefaultsCard, {
         items: [],
@@ -237,12 +297,12 @@ describe('PlatformDefaultsCard', () => {
         onChange: async () => true,
       }),
     );
-    expect(html.match(/<form[^>]*bg-slate-50\/70/g)).toHaveLength(3);
+    expect(html.match(/<form[^>]*bg-slate-50\/70/g)).toHaveLength(5);
     expect(
       html.match(
         /class="inline-block px-2 py-0\.5 rounded bg-amber-100 text-amber-800 text-\[11px\] font-medium">未设置<\/span>/g,
       ),
-    ).toHaveLength(2);
+    ).toHaveLength(4);
     expect(html).toContain('最近更新人：sample-admin · 最近更新时间：');
     expect(html).toContain(
       `<time dateTime="${timestamp}">${new Date(timestamp).toLocaleString('zh-CN')}</time>`,
@@ -372,7 +432,7 @@ describe('platform defaults in catalog rows', () => {
 
   it('shows all actual runtime gaps while keeping qualifying cross-category usages available', () => {
     const item = makeModel('sample-multi-usage', {
-      category: 'music',
+      category: null,
       chatRoute: { capabilityMetadata: { contextWindow: 0 } },
       chatRouteMeta: enabledRoute,
       imageRoute: { paramSpec: { requiresAsync: false } },
@@ -391,4 +451,59 @@ describe('platform defaults in catalog rows', () => {
     expect(imageReady).not.toContain('设为默认 · 音乐');
     expect(imageReady).not.toContain('设为默认 · 语音');
   });
+
+  it('explains the voice requirement for clone-only, disabled and pending TTS rows', () => {
+    const voice = makeModel('sample-voice', { category: 'voice' });
+    for (const [routes, reason] of [
+      [[audioRoute({ operation: 'audio.clone' })], '尚未配置配音路由（audio.tts）'],
+      [[audioRoute({ enabled: false })], '配音路由未启用'],
+      [[audioRoute({ runtimeAvailable: false })], '配音路由运行未就绪'],
+    ] as const) {
+      const html = renderActions({ ...voice, audioRoutes: routes });
+      expect(html).toContain(`语音默认不可用：${reason}`);
+      expect(html).not.toContain('设为默认 · 语音');
+    }
+    expect(renderActions({ ...voice, audioRoutes: [audioRoute()] })).toContain('设为默认 · 语音');
+  });
+
+  it('offers the music preset on a hidden row and keeps runtime defaults restricted', () => {
+    const hiddenMusic = makeModel('sample-music', {
+      category: 'music',
+      videoRouteMeta: enabledRoute,
+    });
+    const item = { ...hiddenMusic, policy: { ...hiddenMusic.policy, userVisible: false } };
+    const actions = renderActions(item);
+    expect(actions).toContain('设为默认 · 音乐');
+    expect(actions).toContain('视频默认不可用：模型已隐藏，尚未上架');
+    expect(actions).not.toContain('设为默认 · 视频');
+    const unroutedMusic = renderActions({ ...item, videoRouteMeta: null });
+    expect(unroutedMusic).toContain('设为默认 · 音乐');
+    expect(unroutedMusic).not.toContain('默认不可用');
+  });
+
+  it.each([
+    ['voice', '语音'],
+    ['music', '音乐'],
+  ] as const)(
+    'marks the configured %s row with the corresponding platform default badge',
+    (usage, label) => {
+      const item = makeModel('sample-current', { category: usage, audioRoutes: [audioRoute()] });
+      const props = {
+        item,
+        platformDefaults: [{ ...videoDefault, usage, rawModelId: item.rawModelId }],
+      };
+      expect(renderToStaticMarkup(createElement(PlatformDefaultBadges, props))).toContain(
+        `平台默认 · ${label}`,
+      );
+      expect(
+        renderToStaticMarkup(
+          createElement(PlatformDefaultActions, {
+            ...props,
+            saving: false,
+            onChange: async () => true,
+          }),
+        ),
+      ).not.toContain(`设为默认 · ${label}`);
+    },
+  );
 });

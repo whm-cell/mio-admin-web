@@ -269,17 +269,19 @@ describe('adminApi', () => {
 
   it.each([
     [
+      'chat',
       'MODEL_CONTEXT_WINDOW_REQUIRED',
       '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
     ],
-    ['MODEL_HIDDEN', '模型已隐藏，请先开启白名单可见后再设为平台默认'],
-    ['MODEL_ROUTE_DISABLED', '该用途路由已停用，请先启用路由后再设为平台默认'],
-    ['ADAPTER_PENDING', '该用途路由尚未就绪，暂不能设为平台默认'],
-  ])(
-    'shows the localized message for %s when setting a platform default',
-    async (code, message) => {
-      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: { code } }, 422)));
-      await expect(adminApi.setPlatformDefault('chat', 'sample/chat')).rejects.toMatchObject({
+    ['chat', 'MODEL_HIDDEN', '模型已隐藏，请先开启白名单可见后再设为平台默认'],
+    ['chat', 'MODEL_ROUTE_DISABLED', '该用途路由已停用，请先启用路由后再设为平台默认'],
+    ['voice', 'ADAPTER_PENDING', '该用途路由尚未就绪，暂不能设为平台默认'],
+    ['music', 'MODEL_USAGE_UNSUPPORTED', '请选择分类为「音乐」的目录模型'],
+  ] as const)(
+    'shows the localized message for a %s platform default with %s',
+    async (usage, code, message) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: { code } }, 409)));
+      await expect(adminApi.setPlatformDefault(usage, `sample/${usage}`)).rejects.toMatchObject({
         code,
         message,
       });
