@@ -37,7 +37,6 @@ export function createModelCatalogReader({
     ) {
       requestedFullCatalog = true;
       onFullPending(true);
-      onFullError(null);
       const request = adminApi.listModels();
       fullRequest = request;
       void request.then(
@@ -45,6 +44,7 @@ export function createModelCatalogReader({
           if (fullRequest !== request) return;
           fullRequest = null;
           onFullItems(catalog.items);
+          onFullError(null);
           onFullPending(false);
           if (readId > latestDefaultsRead) {
             latestDefaultsRead = readId;

@@ -513,6 +513,7 @@ export function ModelCatalogPage() {
   };
 
   const exportItems = fullCatalogPending || fullCatalogError !== null ? null : fullItems;
+  const exportCatalogError = fullCatalogPending ? null : fullCatalogError;
   const exportedRoutesJson = useMemo(() => {
     if (!batchModalOpen || exportItems === null) return '';
     const routes = exportItems.flatMap((item) =>
@@ -1646,12 +1647,12 @@ export function ModelCatalogPage() {
             </div>
             {exportItems === null ? (
               <p
-                role={fullCatalogError === null ? 'status' : 'alert'}
+                role={exportCatalogError === null ? 'status' : 'alert'}
                 className="text-xs text-amber-800"
               >
-                {fullCatalogError === null
+                {exportCatalogError === null
                   ? '正在加载完整目录，暂无法导出。仍可粘贴待导入的路由。'
-                  : `完整目录加载失败（${fullCatalogError}），暂无法导出。请刷新目录后重试。`}
+                  : `完整目录加载失败（${exportCatalogError}），暂无法导出。请刷新目录后重试。`}
               </p>
             ) : (
               <p className="text-xs text-slate-500">

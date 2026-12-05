@@ -1,6 +1,7 @@
 import { createElement } from 'react';
+import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   isPlatformDefaultCandidate,
   PlatformDefaultActions,
@@ -13,6 +14,7 @@ import type {
   AudioRouteView,
   RouteMeta,
 } from '../src/types';
+import { allElements, element, fire } from './componentHarness';
 
 const timestamp = '2026-12-04T00:00:00.000Z';
 const enabledRoute: RouteMeta = {
@@ -202,62 +204,80 @@ describe('platform default eligibility', () => {
 });
 
 describe('PlatformDefaultsCard', () => {
+  const baseProps: Parameters<typeof PlatformDefaultsCard>[0] = {
+    items: [],
+    platformDefaults: [],
+    candidatesError: null,
+    saving: false,
+    error: null,
+    onChange: async () => true,
+  };
+
+  function renderCard(props: Partial<typeof baseProps>) {
+    return renderToStaticMarkup(createElement(PlatformDefaultsCard, { ...baseProps, ...props }));
+  }
+
+  function videoSelect(props: Partial<typeof baseProps>) {
+    const card = PlatformDefaultsCard({ ...baseProps, ...props });
+    const settings = element(card, (node) => node.props.label === '视频');
+    const renderSettings = settings.type as (props: typeof settings.props) => ReactNode;
+    return element(renderSettings(settings.props), (node) => node.type === 'select');
+  }
+
   it('shows server defaults and offers choices only for the respective eligible usage', () => {
     const music = makeModel('sample-music', { category: 'music' });
-    const html = renderToStaticMarkup(
-      createElement(PlatformDefaultsCard, {
-        items: [
-          makeModel('sample-chat', {
-            chatRouteMeta: enabledRoute,
-            chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
-          }),
-          makeModel('sample-image', { imageRouteMeta: enabledRoute }),
-          makeModel('sample-image-ready', {
-            category: 'voice',
-            imageRouteMeta: { ...enabledRoute, runtimeAvailable: true },
-          }),
-          makeModel('sample-image-waiting', {
-            imageRouteMeta: { ...enabledRoute, runtimeAvailable: false },
-          }),
-          makeModel('sample-video', {
-            videoRouteMeta: { ...enabledRoute, runtimeAvailable: true },
-          }),
-          makeModel('veo-3.1', {
-            videoRouteMeta: { ...enabledRoute, driver: 'veo-videos', runtimeAvailable: false },
-          }),
-          makeModel('sample-unconfigured', { chatRouteMeta: enabledRoute }),
-          makeModel('sample-voice', {
-            category: 'voice',
-            audioRoutes: [audioRoute()],
-          }),
-          makeModel('sample-voice-clone', {
-            category: 'voice',
-            audioRoutes: [audioRoute({ operation: 'audio.clone' })],
-          }),
-          makeModel('sample-voice-pending', {
-            category: 'voice',
-            audioRoutes: [audioRoute({ runtimeAvailable: false })],
-          }),
-          { ...music, policy: { ...music.policy, userVisible: false } },
-        ],
-        platformDefaults: [videoDefault],
-        candidatesError: null,
-        saving: false,
-        error: null,
-        onChange: async () => true,
-      }),
-    );
-    expect(html).toContain('服务端视频默认');
-    expect(html).toContain('清空视频默认模型');
-    expect(html.match(/aria-label="对话默认模型"[^>]*>(.*?)<\/select>/)?.[1]).toContain(
-      'value="sample-chat"',
+    const html = renderCard({
+      items: [
+        makeModel('sample-chat', {
+          displayLabel: 'sample-chat',
+          chatRouteMeta: enabledRoute,
+          chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
+        }),
+        makeModel('sample-image', { imageRouteMeta: enabledRoute }),
+        makeModel('sample-image-ready', {
+          category: 'voice',
+          imageRouteMeta: { ...enabledRoute, runtimeAvailable: true },
+        }),
+        makeModel('sample-image-waiting', {
+          imageRouteMeta: { ...enabledRoute, runtimeAvailable: false },
+        }),
+        makeModel('sample-video', {
+          videoRouteMeta: { ...enabledRoute, runtimeAvailable: true },
+        }),
+        makeModel('veo-3.1', {
+          videoRouteMeta: { ...enabledRoute, driver: 'veo-videos', runtimeAvailable: false },
+        }),
+        makeModel('sample-unconfigured', { chatRouteMeta: enabledRoute }),
+        makeModel('sample-voice', {
+          category: 'voice',
+          audioRoutes: [audioRoute()],
+        }),
+        makeModel('sample-voice-clone', {
+          category: 'voice',
+          audioRoutes: [audioRoute({ operation: 'audio.clone' })],
+        }),
+        makeModel('sample-voice-pending', {
+          category: 'voice',
+          audioRoutes: [audioRoute({ runtimeAvailable: false })],
+        }),
+        { ...music, policy: { ...music.policy, userVisible: false } },
+      ],
+      platformDefaults: [videoDefault],
+    });
+    const chatChoices = html.match(/aria-label="对话默认模型"[^>]*>(.*?)<\/select>/)?.[1];
+    expect(chatChoices).toContain('<option value="" selected="">未设置</option>');
+    expect(chatChoices).toContain(
+      '<option value="sample-chat" title="sample-chat">sample-chat</option>',
     );
     const imageChoices = html.match(/aria-label="图片默认模型"[^>]*>(.*?)<\/select>/)?.[1];
-    expect(imageChoices).toContain('value="sample-image"');
+    expect(imageChoices).toContain(
+      '<option value="sample-image" title="sample-image">sample-image</option>',
+    );
     expect(imageChoices).toContain('value="sample-image-ready"');
     expect(imageChoices).not.toContain('sample-image-waiting');
-    expect(html.match(/aria-label="视频默认模型"[^>]*>(.*?)<\/select>/)?.[1]).toContain(
-      'value="sample-video"',
+    const videoChoices = html.match(/aria-label="视频默认模型"[^>]*>(.*?)<\/select>/)?.[1];
+    expect(videoChoices).toBe(
+      '<option value="">未设置</option><option value="sample-video" title="服务端视频默认 (sample-video)" selected="">服务端视频默认 (sample-video)</option>',
     );
     expect(html).not.toContain('sample-unconfigured');
     expect(html).not.toContain('veo-3.1');
@@ -269,93 +289,130 @@ describe('PlatformDefaultsCard', () => {
     const musicChoices = html.match(/aria-label="音乐默认模型"[^>]*>(.*?)<\/select>/)?.[1];
     expect(musicChoices).toContain('value="sample-music"');
     expect(musicChoices).not.toContain('sample-voice');
-    expect(html).toContain('用于文字转语音（配音）。');
-    expect(html).toContain('仅供管理端记录，支持隐藏或无路由的音乐模型。');
+    expect(
+      [...html.matchAll(/<span role="img" aria-label="(.*?)" title="(.*?)"[^>]*>\?<\/span>/g)].map(
+        ([, label, title]) => [label, title],
+      ),
+    ).toEqual([
+      ['用于文字转语音（配音）', '用于文字转语音（配音）'],
+      ['仅管理端记录，不触发生成', '仅管理端记录，不触发生成'],
+    ]);
     expect(
       [...html.matchAll(/<select aria-label="(.*?)默认模型"/g)].map(([, label]) => label),
     ).toEqual(['对话', '图片', '视频', '语音', '音乐']);
   });
 
-  it('styles the five usages and shows update metadata only for configured defaults', () => {
-    const html = renderToStaticMarkup(
-      createElement(PlatformDefaultsCard, {
-        items: [],
-        platformDefaults: [
-          {
-            usage: 'image',
-            rawModelId: null,
-            modelRef: null,
-            displayLabel: null,
-            updatedBy: 'sample-clear-admin',
-            updatedAt: timestamp,
-          },
-          { ...videoDefault, updatedBy: 'sample-admin', updatedAt: timestamp },
-        ],
-        candidatesError: null,
-        saving: false,
-        error: null,
-        onChange: async () => true,
-      }),
-    );
-    expect(html.match(/<form[^>]*bg-slate-50\/70/g)).toHaveLength(5);
+  it('disables only empty usages and omits the old forms and update metadata', () => {
+    const current = { ...videoDefault, updatedBy: 'sample-admin', updatedAt: timestamp };
+    const html = renderCard({
+      platformDefaults: [
+        {
+          usage: 'image',
+          rawModelId: null,
+          modelRef: null,
+          displayLabel: null,
+          updatedBy: 'sample-clear-admin',
+          updatedAt: timestamp,
+        },
+        current,
+      ],
+    });
     expect(
-      html.match(
-        /class="inline-block px-2 py-0\.5 rounded bg-amber-100 text-amber-800 text-\[11px\] font-medium">未设置<\/span>/g,
+      [...html.matchAll(/<select aria-label="([^"]+)默认模型"[^>]* disabled=""/g)].map(
+        ([, label]) => label,
       ),
-    ).toHaveLength(4);
-    expect(html).toContain('最近更新人：sample-admin · 最近更新时间：');
+    ).toEqual(['对话', '图片', '语音', '音乐']);
+    expect(html.match(/<option value="" selected="">暂无可选模型<\/option>/g)).toHaveLength(4);
+    expect(videoSelect({ platformDefaults: [current] }).props).toMatchObject({
+      disabled: false,
+      value: current.rawModelId,
+      title: '服务端视频默认 (sample-video)',
+    });
+    expect(html).not.toMatch(
+      /<form\b|<button\b|<time\b|当前默认|最近更新|设为默认|清空|sample-(?:clear-)?admin/,
+    );
+  });
+
+  it('disables all selectors while saving and keeps the confirmed choice selected', () => {
+    const html = renderCard({
+      items: [makeModel('sample-alternative', { videoRouteMeta: enabledRoute })],
+      platformDefaults: [videoDefault],
+      saving: true,
+    });
+    expect(html).toContain('aria-busy="true"');
+    expect(html.match(/<select[^>]* disabled=""/g)).toHaveLength(5);
     expect(html).toContain(
-      `<time dateTime="${timestamp}">${new Date(timestamp).toLocaleString('zh-CN')}</time>`,
+      'value="sample-video" title="服务端视频默认 (sample-video)" selected=""',
     );
-    expect(html).not.toContain('sample-clear-admin');
   });
 
-  it('shows placeholders for null metadata on a configured default', () => {
-    const html = renderToStaticMarkup(
-      createElement(PlatformDefaultsCard, {
-        items: [],
-        platformDefaults: [videoDefault],
-        candidatesError: null,
-        saving: false,
-        error: null,
-        onChange: async () => true,
-      }),
-    );
-    expect(html).toContain('服务端视频默认');
-    expect(html).toContain('最近更新人：— · 最近更新时间：—');
-    expect(html).not.toContain('<time');
+  it.each([
+    { items: null, notice: '正在加载平台默认模型…' },
+    { items: [], notice: '当前服务未返回平台默认模型配置。' },
+  ])('shows $notice before any defaults are available', ({ items, notice }) => {
+    const html = renderCard({ items, platformDefaults: null });
+    expect(html).toContain(notice);
+    expect(html).not.toContain('<select');
   });
 
-  it('identifies an unavailable configuration if the endpoint omitted the defaults field', () => {
-    const html = renderToStaticMarkup(
-      createElement(PlatformDefaultsCard, {
-        items: [],
-        platformDefaults: null,
-        candidatesError: null,
-        saving: false,
-        error: null,
-        onChange: async () => true,
-      }),
-    );
-    expect(html).toContain('当前服务未返回平台默认模型配置');
-    expect(html).not.toContain('未设置');
+  it('keeps a long current value outside the candidates and allows switching or clearing it', () => {
+    const currentId = 'sample-video/long-model-identifier-'.repeat(12);
+    const displayLabel = '同名视频模型'.repeat(16);
+    const current = { ...videoDefault, rawModelId: currentId, displayLabel };
+    const alternative = makeModel('sample-alternative', {
+      displayLabel,
+      videoRouteMeta: enabledRoute,
+    });
+    const onChange = vi.fn(async () => true);
+    const select = videoSelect({ items: [alternative], platformDefaults: [current], onChange });
+    const currentLabel = `${displayLabel} (${currentId})`;
+    const alternativeLabel = `${displayLabel} (${alternative.rawModelId})`;
+    expect(select.props).toMatchObject({ disabled: false, value: currentId, title: currentLabel });
+    expect(allElements(select.props.children).map((option) => option.props)).toEqual([
+      { value: '', children: '未设置' },
+      { value: currentId, title: currentLabel, children: currentLabel },
+      { value: alternative.rawModelId, title: alternativeLabel, children: alternativeLabel },
+    ]);
+
+    fire(select, 'onChange', { target: { value: alternative.rawModelId } });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('video', alternative.rawModelId);
+    fire(select, 'onChange', { target: { value: '' } });
+    expect(onChange).toHaveBeenLastCalledWith('video', null);
   });
 
-  it('keeps known defaults visible when the full candidate read fails', () => {
-    const html = renderToStaticMarkup(
-      createElement(PlatformDefaultsCard, {
-        items: null,
-        platformDefaults: [videoDefault],
-        candidatesError: '读取目录失败',
-        saving: false,
-        error: null,
-        onChange: async () => true,
-      }),
-    );
-    expect(html).toContain('服务端视频默认');
-    expect(html).toContain('完整候选加载失败，请刷新目录。读取目录失败');
-    expect(html).toMatch(/<select aria-label="视频默认模型" disabled=""/);
-    expect(html).toMatch(/<button type="button" aria-label="清空视频默认模型"/);
+  it('keeps a known default clearable, hides stale candidates and combines both failure receipts', () => {
+    const error = '目录权限刚刚变更。请使用有权限的管理员账号重新尝试。';
+    const candidatesError = '读取目录失败 (HTTP 503)。该服务目前不可用。';
+    const onChange = vi.fn(async () => true);
+    const props = {
+      items: [makeModel('sample-alternative', { videoRouteMeta: enabledRoute })],
+      platformDefaults: [videoDefault],
+      candidatesError,
+      error,
+      onChange,
+    };
+    const html = renderCard(props);
+    const fullAlert = `${error} · 完整候选加载失败，请刷新目录。${candidatesError}`;
+    expect(html.match(/role="alert"/g)).toHaveLength(1);
+    expect(html).toContain(`title="${fullAlert}"`);
+    expect(html).toContain(`>${fullAlert}</p>`);
+    expect(html).not.toContain('sample-alternative');
+    const select = videoSelect(props);
+    expect(select.props).toMatchObject({ disabled: false, value: videoDefault.rawModelId });
+    expect(renderToStaticMarkup(select)).toContain('<option value="">未设置</option>');
+    fire(select, 'onChange', { target: { value: '' } });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('video', null);
+  });
+
+  it.each([
+    ['MODEL_HIDDEN', '模型已隐藏，请先开启白名单可见后再设为平台默认'],
+    ['UNAUTHORIZED', '当前未登录或会话已失效，请先登录'],
+  ])('uses readable fallbacks for bare error code %s', (error, message) => {
+    const html = renderCard({ error, candidatesError: 'CATALOG_READ_FAILED' });
+    expect(html).toContain(message);
+    expect(html).toContain('完整候选加载失败，请刷新目录。');
+    expect(html).not.toContain(error);
+    expect(html).not.toContain('CATALOG_READ_FAILED');
   });
 });
 

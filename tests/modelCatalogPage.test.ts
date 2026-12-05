@@ -181,14 +181,11 @@ async function mountPage() {
   return view;
 }
 
-function defaultSettingsView(view: () => ReactNode, label: string) {
-  const frame = new HookFrame();
-  return () => {
-    const card = PlatformDefaultsCard(component(view(), PlatformDefaultsCard));
-    const settings = element(card, (node) => node.props.label === label);
-    const renderSettings = settings.type as (props: typeof settings.props) => ReactNode;
-    return frame.render(() => renderSettings(settings.props));
-  };
+function defaultSelect(view: () => ReactNode, label: string) {
+  const card = PlatformDefaultsCard(component(view(), PlatformDefaultsCard));
+  const settings = element(card, (node) => node.props.label === label);
+  const renderSettings = settings.type as (props: typeof settings.props) => ReactNode;
+  return element(renderSettings(settings.props), (node) => node.type === 'select');
 }
 
 function setFilter(view: () => ReactNode, query: string) {
@@ -613,6 +610,73 @@ describe('model catalog administration', () => {
     ]);
   });
 
+  it('keeps stale platform default candidates hidden until a failed full read recovers', async () => {
+    const current: AdminPlatformDefaultItem = {
+      usage: 'chat',
+      rawModelId: modelId,
+      modelRef: `onelink:${modelId}`,
+      displayLabel: model.displayLabel,
+      updatedBy: null,
+      updatedAt: null,
+    };
+    const removed = { ...model, rawModelId: 'fixture/removed-candidate' };
+    const replacement = { ...model, rawModelId: 'fixture/replacement-candidate' };
+    const requests = mockRequests({
+      'PUT /models/defaults': () => json({ platformDefaults: [] }),
+    });
+    requests.reads.full = () => catalog([model, removed], [current]);
+    const view = await mountPage();
+    const select = () => defaultSelect(view, '对话');
+    const optionValues = () => allElements(select().props.children).map(({ props }) => props.value);
+    expect(optionValues()).toEqual(['', modelId, removed.rawModelId]);
+
+    requests.reads.full = readFailed;
+    fire(button(view(), '刷新'), 'onClick');
+    expect(optionValues()).toEqual(['', modelId, removed.rawModelId]);
+    await vi.waitFor(() => expect(optionValues()).toEqual(['', modelId]));
+
+    let finishRead!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      finishRead = resolve;
+    });
+    requests.reads.full = async () => {
+      await pending;
+      return catalog([model, replacement]);
+    };
+    fire(button(view(), '刷新'), 'onClick');
+    expect(requests.catalogGets()).toHaveLength(3);
+    expect(optionValues()).toEqual(['', modelId]);
+    expect(select().props).toMatchObject({ disabled: false, value: modelId });
+    expect(renderToStaticMarkup(view())).toContain('完整候选加载失败');
+    expect(requests.writes()).toEqual([]);
+
+    fire(button(view(), '批量导入/导出路由'), 'onClick');
+    expect(renderToStaticMarkup(view())).toContain('正在加载完整目录，暂无法导出。');
+    expect(
+      element(view(), (node) => node.props['aria-label'] === '批量模型路由 JSON').props.value,
+    ).toBe('');
+    fire(button(view(), '关闭'), 'onClick');
+
+    fire(select(), 'onChange', { target: { value: '' } });
+    await vi.waitFor(() => {
+      expect(select().props).toMatchObject({ disabled: true, value: '' });
+      expect(optionValues()).toEqual(['']);
+      expect(requests.catalogGets()).toHaveLength(4);
+    });
+
+    finishRead();
+    await vi.waitFor(() => expect(optionValues()).toEqual(['', modelId, replacement.rawModelId]));
+    expect(select().props).toMatchObject({ disabled: false, value: '' });
+    expect(renderToStaticMarkup(view())).not.toContain('完整候选加载失败');
+    expect(requests.writes()).toEqual([
+      {
+        path: '/api/v1/admin/models/defaults',
+        method: 'PUT',
+        body: { usage: 'chat', rawModelId: null },
+      },
+    ]);
+  });
+
   const usageFixtures = [
     ['chat', '对话', { chatRoute: model.chatRoute, chatRouteMeta: model.chatRouteMeta }],
     ['image', '图片', { imageRouteMeta: model.chatRouteMeta }],
@@ -687,34 +751,41 @@ describe('model catalog administration', () => {
       requests.reads.filtered = () => catalog([], defaults);
 
       const view = await mountPage();
-      const settings = defaultSettingsView(view, label);
       setFilter(view, 'no-matching-model');
       await vi.waitFor(() => expect(requests.catalogGets()).toHaveLength(2));
 
       for (const target of targets) {
-        const select = element(settings(), (node) => node.type === 'select');
+        const select = defaultSelect(view, label);
+        expect(select.props.disabled).toBe(false);
         expect(renderToStaticMarkup(select)).toContain(target.rawModelId);
         fire(select, 'onChange', { target: { value: target.rawModelId } });
-        expect(button(settings(), '设为默认').props.disabled).toBe(false);
-        fire(
-          element(settings(), (node) => node.type === 'form'),
-          'onSubmit',
-          { preventDefault: vi.fn() },
-        );
-        await vi.waitFor(() =>
-          expect(renderToStaticMarkup(settings())).toContain(`写回 ${target.rawModelId}`),
-        );
-        expect(element(settings(), (node) => node.type === 'select').props.value).toBe('');
+        expect(defaultSelect(view, label).props).toMatchObject({
+          disabled: true,
+          value: select.props.value,
+        });
+        await vi.waitFor(() => {
+          expect(defaultSelect(view, label).props).toMatchObject({
+            disabled: false,
+            value: target.rawModelId,
+            title: `写回 ${target.rawModelId} (${target.rawModelId})`,
+          });
+        });
       }
 
-      const reopened = defaultSettingsView(await mountPage(), label);
-      expect(renderToStaticMarkup(reopened())).toContain(`写回 ${targets[1].rawModelId}`);
-      fire(button(reopened(), '清空'), 'onClick');
-      await vi.waitFor(() => expect(renderToStaticMarkup(reopened())).toContain('未设置'));
-      expect(button(reopened(), '清空').props.disabled).toBe(true);
+      const reopened = await mountPage();
+      const reopenedSelect = defaultSelect(reopened, label);
+      expect(reopenedSelect.props.value).toBe(targets[1].rawModelId);
+      fire(reopenedSelect, 'onChange', { target: { value: '' } });
+      await vi.waitFor(() => {
+        expect(defaultSelect(reopened, label).props).toMatchObject({
+          disabled: false,
+          value: '',
+          title: '未设置',
+        });
+      });
 
-      const afterClear = defaultSettingsView(await mountPage(), label);
-      expect(renderToStaticMarkup(afterClear())).toContain('未设置');
+      const afterClear = defaultSelect(await mountPage(), label);
+      expect(afterClear.props).toMatchObject({ value: '', title: '未设置' });
       expect(requests.writes()).toEqual(
         [...targets.map((target) => target.rawModelId), null].map((rawModelId) => ({
           path: '/api/v1/admin/models/defaults',
@@ -725,33 +796,29 @@ describe('model catalog administration', () => {
     },
   );
 
-  it('reports a stale music category conflict and keeps the attempted model selected', async () => {
+  it('reports a stale music category conflict and keeps the confirmed default', async () => {
     const music = { ...model, category: 'music' as const };
     const requests = mockRequests({
       'PUT /models/defaults': () => json({ error: { code: 'MODEL_USAGE_UNSUPPORTED' } }, 409),
     });
     requests.reads.full = () => catalog([music]);
     const view = await mountPage();
-    const settings = defaultSettingsView(view, '音乐');
-    fire(
-      element(settings(), (node) => node.type === 'select'),
-      'onChange',
-      {
-        target: { value: music.rawModelId },
-      },
-    );
-    fire(
-      element(settings(), (node) => node.type === 'form'),
-      'onSubmit',
-      { preventDefault: vi.fn() },
-    );
+    fire(defaultSelect(view, '音乐'), 'onChange', { target: { value: music.rawModelId } });
     await vi.waitFor(() =>
       expect(renderToStaticMarkup(view())).toContain('请选择分类为「音乐」的目录模型'),
     );
-    expect(element(settings(), (node) => node.type === 'select').props.value).toBe(
-      music.rawModelId,
-    );
-    expect(renderToStaticMarkup(settings())).toContain('未设置');
+    expect(defaultSelect(view, '音乐').props).toMatchObject({
+      disabled: false,
+      value: '',
+      title: '未设置',
+    });
+    expect(requests.writes()).toEqual([
+      {
+        path: '/api/v1/admin/models/defaults',
+        method: 'PUT',
+        body: { usage: 'music', rawModelId: music.rawModelId },
+      },
+    ]);
     expect(requests.catalogGets()).toHaveLength(1);
   });
 
