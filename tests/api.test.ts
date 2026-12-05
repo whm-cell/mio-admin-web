@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError, adminApi } from '../src/api';
 import { parseSubjectImageConcurrency } from '../src/components/DramaSettingsCard';
 import type {
+  AdminPlatformDefaultItem,
   DramaSettings,
   DramaSettingsUpdate,
   GlobalSettingsResponse,
@@ -130,6 +131,16 @@ describe('adminApi', () => {
   });
 
   it('builds query strings accurately in listModels and listRevisions', async () => {
+    const platformDefaults: AdminPlatformDefaultItem[] = [
+      {
+        usage: 'chat',
+        rawModelId: 'sample/chat',
+        modelRef: 'onelink:sample/chat',
+        displayLabel: '样例对话模型',
+        updatedBy: 'admin-test',
+        updatedAt: '2026-12-04T00:00:00.000Z',
+      },
+    ];
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
       jsonResponse({
         summary: {
@@ -142,19 +153,22 @@ describe('adminApi', () => {
           curatedUndiscovered: 0,
         },
         items: [],
+        platformDefaults,
         routeRevisions: [],
         auditLogs: [],
       }),
     );
     vi.stubGlobal('fetch', fetchMock);
 
-    await adminApi.listModels();
-    await adminApi.listModels({
-      q: 'seedream 4',
-      category: 'image',
-      status: '',
-      visibility: 'visible',
-    });
+    await expect(adminApi.listModels()).resolves.toMatchObject({ platformDefaults });
+    await expect(
+      adminApi.listModels({
+        q: 'seedream 4',
+        category: 'image',
+        status: '',
+        visibility: 'visible',
+      }),
+    ).resolves.toMatchObject({ items: [], platformDefaults });
     await adminApi.listRevisions();
     await adminApi.listRevisions('vendor/model-x', 20);
 
@@ -166,6 +180,69 @@ describe('adminApi', () => {
     expect(fetchMock.mock.calls[3]?.[0]).toBe(
       '/api/v1/admin/revisions?limit=20&rawModelId=vendor%2Fmodel-x',
     );
+  });
+
+  it('sets and clears a platform default with the exact PUT payload and returned defaults', async () => {
+    const defaultEntry: AdminPlatformDefaultItem = {
+      usage: 'video',
+      rawModelId: 'sample/video',
+      modelRef: 'onelink:sample/video',
+      displayLabel: '样例视频模型',
+      updatedBy: 'admin-test',
+      updatedAt: '2026-12-04T00:00:00.000Z',
+    };
+    const configured = { platformDefaults: [defaultEntry] };
+    const cleared = {
+      platformDefaults: [{ ...defaultEntry, rawModelId: null, modelRef: null, displayLabel: null }],
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(configured))
+      .mockResolvedValueOnce(jsonResponse(cleared));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.setPlatformDefault('video', 'sample/video')).resolves.toEqual(configured);
+    await expect(adminApi.setPlatformDefault('video', null)).resolves.toEqual(cleared);
+
+    expect(fetchMock.mock.calls).toEqual(
+      ['sample/video', null].map((rawModelId) => [
+        '/api/v1/admin/models/defaults',
+        {
+          method: 'PUT',
+          credentials: 'include',
+          headers: new Headers({ 'Content-Type': 'application/json' }),
+          body: JSON.stringify({ usage: 'video', rawModelId }),
+        },
+      ]),
+    );
+  });
+
+  it.each([
+    [
+      'MODEL_CONTEXT_WINDOW_REQUIRED',
+      '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
+    ],
+    ['MODEL_HIDDEN', '模型已隐藏，请先开启白名单可见后再设为平台默认'],
+    ['MODEL_ROUTE_DISABLED', '该用途路由已停用，请先启用路由后再设为平台默认'],
+    ['ADAPTER_PENDING', '该用途路由尚未就绪，暂不能设为平台默认'],
+  ])(
+    'shows the localized message for %s when setting a platform default',
+    async (code, message) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: { code } }, 422)));
+      await expect(adminApi.setPlatformDefault('chat', 'sample/chat')).rejects.toMatchObject({
+        code,
+        message,
+      });
+    },
+  );
+
+  it('explains how to release a default before making its model unavailable', async () => {
+    const code = 'PLATFORM_DEFAULT_IN_USE';
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: { code } }, 409)));
+    await expect(adminApi.deleteModel('sample/video')).rejects.toMatchObject({
+      code,
+      message: '该模型正作为平台默认模型使用，请先在顶部切换或清空平台默认后再操作',
+    });
   });
 
   it('calls GET and PATCH /api/v1/admin/settings/global with typed payloads', async () => {

@@ -24,6 +24,7 @@ function makeModel(overrides: Partial<AdminModelItem> = {}): AdminModelItem {
     userDiscoveredCount: 1,
     userVerifiedChatCount: 0,
     userVerifiedImageCount: 0,
+    userVerifiedVideoCount: 0,
     policy: {
       userVisible: true,
       allowUndiscovered: false,
@@ -50,6 +51,7 @@ function makeModel(overrides: Partial<AdminModelItem> = {}): AdminModelItem {
       },
     },
     imageRoute: null,
+    videoRoute: null,
     chatRouteMeta: {
       enabled: true,
       declarationVersion: 1,
@@ -58,6 +60,7 @@ function makeModel(overrides: Partial<AdminModelItem> = {}): AdminModelItem {
       updatedAt: '2026-11-30T00:00:00Z',
     },
     imageRouteMeta: null,
+    videoRouteMeta: null,
     createdAt: '2026-11-30T00:00:00Z',
     updatedAt: '2026-11-30T00:00:00Z',
     ...overrides,

@@ -73,13 +73,27 @@ export interface AdminModelItem {
   userDiscoveredCount: number;
   userVerifiedChatCount: number;
   userVerifiedImageCount: number;
+  userVerifiedVideoCount: number;
   policy: AdminModelPolicy;
   chatRoute: Record<string, unknown> | null;
   imageRoute: Record<string, unknown> | null;
+  videoRoute: Record<string, unknown> | null;
   chatRouteMeta: RouteMeta | null;
   imageRouteMeta: RouteMeta | null;
+  videoRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type PlatformDefaultUsage = 'chat' | 'image' | 'video';
+
+export interface AdminPlatformDefaultItem {
+  usage: PlatformDefaultUsage;
+  rawModelId: string | null;
+  modelRef: string | null;
+  displayLabel: string | null;
+  updatedBy: string | null;
+  updatedAt: string | null;
 }
 
 export interface AdminCatalogSummary {
