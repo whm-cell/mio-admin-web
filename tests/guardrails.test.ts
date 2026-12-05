@@ -29,12 +29,12 @@ afterEach(() => {
 });
 
 describe('AST guardrails (scripts/guard.ts)', () => {
-  it('passes on the real mio-admin-web repository and reports shape-review hotspots', () => {
+  it('passes on the real repository with a shape warning for the drawer and none for the catalog page', () => {
     const result = runGuardrails(REPO_ROOT);
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
     expect(result.warnings.some((w) => w.includes('RouteEditorDrawer.tsx'))).toBe(true);
-    expect(result.warnings.some((w) => w.includes('ModelCatalogPage.tsx'))).toBe(true);
+    expect(result.warnings.some((w) => w.includes('ModelCatalogPage.tsx'))).toBe(false);
   });
 
   it('blocks fetch calls outside src/api.ts while allowing type references and shadowed identifiers', () => {

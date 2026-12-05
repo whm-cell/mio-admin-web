@@ -1,9 +1,11 @@
-import { HookFrame, button, element, fire, textContent } from './componentHarness';
+import { HookFrame, button, component, element, fire } from './componentHarness';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { adminApi } from '../src/api';
 import { ModelCatalogPage } from '../src/components/ModelCatalogPage';
+import { CatalogMenu } from '../src/components/PlatformDefaultsCard';
+import { BatchRoutesJsonModal } from '../src/components/BatchRoutesJsonModal';
 import type { AdminModelItem, AudioRouteView, Category } from '../src/types';
 
 type Catalog = Awaited<ReturnType<typeof adminApi.listModels>>;
@@ -139,12 +141,45 @@ function mountCatalog() {
   return view;
 }
 
+function renderChild(
+  tree: ReactNode,
+  name: string,
+  match?: (props: ReturnType<typeof element>['props']) => boolean,
+) {
+  const child = element(
+    tree,
+    (node) =>
+      typeof node.type === 'function' && node.type.name === name && (!match || match(node.props)),
+  );
+  return (child.type as (props: typeof child.props) => ReactNode)(child.props);
+}
+
 function setFilter(view: () => ReactNode) {
-  const search = element(view(), (node) =>
-    String(node.props.placeholder).startsWith('搜索模型 ID'),
+  const search = element(
+    renderChild(view(), 'CatalogFilters'),
+    (node) => node.props['aria-label'] === '搜索模型',
   );
   fire(search, 'onChange', { target: { value: chat.rawModelId } });
   view();
+}
+
+function openBatchRoutes(view: () => ReactNode) {
+  const menuFrame = new HookFrame();
+  const menu = () =>
+    menuFrame.render(() => {
+      const node = element(
+        view(),
+        (candidate) => candidate.type === CatalogMenu && candidate.props.label === '更多目录操作',
+      );
+      return CatalogMenu(node.props as unknown as Parameters<typeof CatalogMenu>[0]);
+    });
+  fire(
+    element(menu(), (node) => node.props['aria-label'] === '更多目录操作'),
+    'onClick',
+  );
+  fire(button(menu(), '批量导入/导出路由 JSON'), 'onClick');
+  const frame = new HookFrame();
+  return () => frame.render(() => BatchRoutesJsonModal(component(view(), BatchRoutesJsonModal)));
 }
 
 function batchEditor(tree: ReactNode) {
@@ -156,9 +191,10 @@ function exportText(tree: ReactNode): string {
 }
 
 function row(tree: ReactNode, rawModelId: string) {
-  return element(
-    tree,
-    (node) => node.type === 'tr' && textContent(node.props.children).includes(rawModelId),
+  return renderChild(
+    renderChild(tree, 'CatalogTable'),
+    'CatalogRow',
+    (props) => (props.item as AdminModelItem).rawModelId === rawModelId,
   );
 }
 
@@ -172,13 +208,17 @@ describe('catalog route display and export', () => {
     await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(voice.rawModelId));
     const voiceRow = row(view(), voice.rawModelId);
     const html = renderToStaticMarkup(voiceRow);
-    expect(html).toContain('音色查询 v1 · 已启用');
-    expect(html).toContain('配音 v2 · 已启用');
-    expect(html).toContain('声音复刻 v3 · 已停用');
-    expect(html).toContain('fixture-voices · /fixture/voices · 1 账号实测');
-    expect(html).toContain('fixture-tts · /fixture/tts · 2 账号实测');
-    expect(html).toContain('fixture-clone · /fixture/clone · 3 账号实测');
-    expect(html).toContain('7 账号发现 · 6 账号实测');
+    expect(html).toContain(
+      'title="音色查询 v1 · 已启用 · fixture-voices · /fixture/voices · 1 账号实测"',
+    );
+    expect(html).toContain(
+      'title="配音 TTS v2 · 已启用 · fixture-tts · /fixture/tts · 2 账号实测"',
+    );
+    expect(html).toContain(
+      'title="声音复刻 v3 · 已停用 · fixture-clone · /fixture/clone · 3 账号实测"',
+    );
+    expect(html).toContain('声音复刻 · 路由已停用');
+    expect(html).toContain('7 发现 · 6 实测');
     expect(button(voiceRow, '编辑').props.className).toContain('bg-white');
     expect(renderToStaticMarkup(row(view(), music.rawModelId))).toContain('音乐生成未接入');
   });
@@ -194,8 +234,8 @@ describe('catalog route display and export', () => {
     await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(video.rawModelId));
     setFilter(view);
     await vi.waitFor(() => expect(renderToStaticMarkup(view())).not.toContain(video.rawModelId));
-    fire(button(view(), '批量导入/导出路由'), 'onClick');
-    expect(JSON.parse(exportText(view()))).toEqual([
+    const batch = openBatchRoutes(view);
+    expect(JSON.parse(exportText(batch()))).toEqual([
       chat.chatRoute,
       image.imageRoute,
       video.videoRoute,
@@ -212,21 +252,21 @@ describe('catalog route display and export', () => {
     setFilter(view);
     await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(chat.rawModelId));
 
-    fire(button(view(), '批量导入/导出路由'), 'onClick');
-    expect(exportText(view())).toBe('');
-    expect(renderToStaticMarkup(view())).toContain('正在加载完整目录，暂无法导出');
+    const batch = openBatchRoutes(view);
+    expect(exportText(batch())).toBe('');
+    expect(renderToStaticMarkup(batch())).toContain('正在加载完整目录，暂无法导出');
 
     full.reject(new Error('目录暂时不可用'));
     await vi.waitFor(() =>
-      expect(renderToStaticMarkup(view())).toContain(
+      expect(renderToStaticMarkup(batch())).toContain(
         '完整目录加载失败（目录暂时不可用），暂无法导出。请刷新目录后重试。',
       ),
     );
-    expect(exportText(view())).toBe('');
+    expect(exportText(batch())).toBe('');
     const draft = JSON.stringify([chat.chatRoute]);
-    fire(batchEditor(view()), 'onChange', { target: { value: draft } });
-    expect(exportText(view())).toBe(draft);
-    expect(button(view(), '校验并批量发布').props.disabled).toBe(false);
+    fire(batchEditor(batch()), 'onChange', { target: { value: draft } });
+    expect(exportText(batch())).toBe(draft);
+    expect(button(batch(), '校验并批量发布').props.disabled).toBe(false);
   });
 
   it('withdraws an old export while refreshing and retains a manually edited draft', async () => {
@@ -236,21 +276,21 @@ describe('catalog route display and export', () => {
       .mockReturnValueOnce(refresh.promise);
     const view = mountCatalog();
     await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(chat.rawModelId));
-    fire(button(view(), '批量导入/导出路由'), 'onClick');
-    expect(JSON.parse(exportText(view()))).toEqual([chat.chatRoute]);
+    const batch = openBatchRoutes(view);
+    expect(JSON.parse(exportText(batch()))).toEqual([chat.chatRoute]);
 
-    fire(button(view(), '刷新'), 'onClick');
-    expect(exportText(view())).toBe('');
-    expect(renderToStaticMarkup(view())).toContain('正在加载完整目录，暂无法导出');
+    fire(button(renderChild(view(), 'CatalogFilters'), '刷新'), 'onClick');
+    expect(exportText(batch())).toBe('');
+    expect(renderToStaticMarkup(batch())).toContain('正在加载完整目录，暂无法导出');
 
     const draft = JSON.stringify([{ rawModelId: 'fixture/manual', operation: 'audio.tts' }]);
-    fire(batchEditor(view()), 'onChange', { target: { value: draft } });
+    fire(batchEditor(batch()), 'onChange', { target: { value: draft } });
     refresh.resolve(catalog([video]));
     await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(video.rawModelId));
-    expect(exportText(view())).toBe(draft);
+    expect(exportText(batch())).toBe(draft);
 
-    fire(button(view(), '关闭'), 'onClick');
-    fire(button(view(), '批量导入/导出路由'), 'onClick');
-    expect(JSON.parse(exportText(view()))).toEqual([video.videoRoute]);
+    fire(button(batch(), '关闭'), 'onClick');
+    const reopened = openBatchRoutes(view);
+    expect(JSON.parse(exportText(reopened()))).toEqual([video.videoRoute]);
   });
 });
