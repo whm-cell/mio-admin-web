@@ -2,6 +2,7 @@ import { CODE_LABELS } from '../api';
 import type {
   ComputeHistoryResponse,
   ComputeWorkerExecutionPhase,
+  ComputeWorkerExecutionProtocol,
   ComputeWorkerExecutionState,
   ComputeWorkerLimitChangeStatus,
   ComputeWorkerLimitRejectionReason,
@@ -143,6 +144,10 @@ export function formatSlotDuration(acquiredAt: string | null, endedAt: string | 
   const end = Date.parse(endedAt);
   if (!Number.isFinite(start) || !Number.isFinite(end) || end < start) return '—';
   return `${((end - start) / 1000).toFixed(3)} 秒`;
+}
+
+export function formatExecutionProtocol(protocol: ComputeWorkerExecutionProtocol): string {
+  return protocol === 'video.probe.v1' ? '视频探测 · video.probe.v1' : protocol;
 }
 
 export function formatTimelineEventLabel(detail: ComputeWorkerTelemetryEvent): string {

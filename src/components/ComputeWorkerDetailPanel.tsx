@@ -22,6 +22,7 @@ import {
   formatAgeMs,
   formatComputeClockTime,
   formatComputeDateTime,
+  formatExecutionProtocol,
   formatLimitRejectionReason,
   formatLimitsTriple,
   limitsToFormDraft,
@@ -500,7 +501,9 @@ function WorkerActiveExecutionsCard({
                           {COMPUTE_METRIC_LABELS[exec.resource]} · {exec.slots} 槽
                         </span>
                       </td>
-                      <td className="py-2 px-3 font-mono text-slate-600">{exec.protocol}</td>
+                      <td className="py-2 px-3 font-mono text-slate-600">
+                        {formatExecutionProtocol(exec.protocol)}
+                      </td>
                       <td className="py-2 px-3 font-mono text-slate-500 whitespace-nowrap">
                         {formatComputeClockTime(exec.acquiredAt)}
                       </td>
