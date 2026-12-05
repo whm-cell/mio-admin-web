@@ -1,5 +1,16 @@
 export type Category = 'chat' | 'image' | 'video' | 'voice' | 'music';
 
+export const PROVIDER_OPERATIONS = [
+  'chat',
+  'image.generate',
+  'video.generate',
+  'audio.voices.list',
+  'audio.tts',
+  'audio.clone',
+] as const;
+
+export type ProviderOperation = (typeof PROVIDER_OPERATIONS)[number];
+
 export interface AdminAccount {
   id: string;
   username: string;
@@ -44,7 +55,6 @@ export interface DiscoveryResult {
 
 export interface AdminModelPolicy {
   userVisible: boolean;
-  allowUndiscovered: boolean;
   displayLabel: string | null;
   callNotes: string | null;
   updatedBy: string | null;
@@ -57,6 +67,16 @@ export interface RouteMeta {
   driver: string;
   vendor: string;
   updatedAt: string;
+}
+
+export interface AudioRouteView {
+  readonly operation: Extract<ProviderOperation, `audio.${string}`>;
+  readonly route: Record<string, unknown>;
+  readonly enabled: boolean;
+  readonly runtimeAvailable?: boolean;
+  readonly declarationVersion: number;
+  readonly verifiedUserCount: number;
+  readonly updatedAt: string;
 }
 
 export interface AdminModelItem {
@@ -78,14 +98,15 @@ export interface AdminModelItem {
   chatRoute: Record<string, unknown> | null;
   imageRoute: Record<string, unknown> | null;
   videoRoute: Record<string, unknown> | null;
+  audioRoutes: readonly AudioRouteView[];
   chatRouteMeta: RouteMeta | null;
-  imageRouteMeta: RouteMeta | null;
+  imageRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
   videoRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
   createdAt: string;
   updatedAt: string;
 }
 
-export type PlatformDefaultUsage = 'chat' | 'image' | 'video';
+export type PlatformDefaultUsage = 'chat' | 'image' | 'video' | 'voice' | 'music';
 
 export interface AdminPlatformDefaultItem {
   usage: PlatformDefaultUsage;
@@ -103,7 +124,6 @@ export interface AdminCatalogSummary {
   configuredDisabled: number;
   pendingRoutes: number;
   hiddenFromUsers: number;
-  curatedUndiscovered: number;
 }
 
 export interface RouteTemplateUiHints {
@@ -119,7 +139,7 @@ export interface RouteTemplateItem {
   templateKey: string;
   label: string;
   description: string;
-  operation: 'chat' | 'image.generate';
+  operation: ProviderOperation;
   vendor: string;
   driver: string;
   routeTemplate: Record<string, unknown>;
@@ -134,6 +154,8 @@ export interface TemplatesListResponse {
   drivers: {
     chat: string[];
     image: string[];
+    video: string[];
+    audio: string[];
   };
   categories: Category[];
   items: RouteTemplateItem[];
@@ -345,7 +367,7 @@ export interface RouteRevisionRecord {
   id: string;
   provider_type: 'onelink';
   raw_model_id: string;
-  operation: 'chat' | 'image.generate';
+  operation: ProviderOperation;
   declaration_version: number;
   action: 'create' | 'update' | 'enable' | 'disable' | 'delete' | 'rollback' | 'cli-import';
   actor_type: 'admin' | 'cli';
@@ -428,7 +450,8 @@ export interface ComputeWorkerLimits {
 
 export type ComputeWorkerStatus = 'online' | 'stale' | 'offline' | 'unseen';
 
-export type ComputeWorkerExecutionProtocol = 'transcode.v1' | 'audio.inspect.v1' | 'media';
+export type ComputeWorkerExecutionProtocol =
+  'transcode.v1' | 'audio.inspect.v1' | 'video.probe.v1' | 'media';
 
 export type ComputeWorkerExecutionState =
   'queued' | 'active' | 'released' | 'cancelled' | 'unknown';
@@ -545,7 +568,7 @@ export interface ComputeWorkerExecutionView {
   executionId: string;
   instanceId: string;
   bootId: string;
-  protocol: string;
+  protocol: ComputeWorkerExecutionProtocol;
   jobId: string;
   attemptId: string | null;
   inspectionId: string | null;

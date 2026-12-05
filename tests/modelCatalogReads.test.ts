@@ -13,7 +13,6 @@ function catalog(rawModelId: string, totalModels: number): Catalog {
       configuredDisabled: 0,
       pendingRoutes: 0,
       hiddenFromUsers: 0,
-      curatedUndiscovered: 0,
     },
     items: [],
     platformDefaults: [
@@ -47,7 +46,6 @@ function imageModel(rawModelId: string): Catalog['items'][number] {
     userVerifiedVideoCount: 0,
     policy: {
       userVisible: true,
-      allowUndiscovered: false,
       displayLabel: null,
       callNotes: null,
       updatedBy: null,
@@ -56,6 +54,7 @@ function imageModel(rawModelId: string): Catalog['items'][number] {
     chatRoute: null,
     imageRoute: { driver: 'fixture-image-driver' },
     videoRoute: null,
+    audioRoutes: [],
     chatRouteMeta: null,
     imageRouteMeta: {
       enabled: true,
@@ -83,9 +82,10 @@ function deferredCatalog() {
 function setupReader() {
   const onFullItems = vi.fn();
   const onFullError = vi.fn();
+  const onFullPending = vi.fn();
   const onDefaults = vi.fn();
-  const reader = createModelCatalogReader({ onFullItems, onFullError, onDefaults });
-  return { reader, onFullItems, onFullError, onDefaults };
+  const reader = createModelCatalogReader({ onFullItems, onFullError, onFullPending, onDefaults });
+  return { reader, onFullItems, onFullError, onFullPending, onDefaults };
 }
 
 describe('model catalog reads', () => {
@@ -106,6 +106,7 @@ describe('model catalog reads', () => {
     reader.invalidate();
     const coalesced = reader.read({}, false);
     expect(coalesced.catalog).toBe(first.catalog);
+    expect(coalesced.fullCatalog).toBe(coalesced.catalog);
     initial.resolve(catalog('sample-old-default', 1));
     await first.catalog;
 
@@ -131,10 +132,11 @@ describe('model catalog reads', () => {
       .mockReturnValueOnce(initial.promise)
       .mockResolvedValueOnce(filtered)
       .mockReturnValueOnce(refreshed.promise);
-    const { reader, onFullItems, onDefaults } = setupReader();
+    const { reader, onFullItems, onFullPending, onDefaults } = setupReader();
 
     const first = reader.read({}, false);
     await expect(reader.read({ q: newModel.rawModelId }, false).catalog).resolves.toBe(filtered);
+    expect(onFullPending.mock.calls).toEqual([[true]]);
     expect(onDefaults).toHaveBeenLastCalledWith(filtered.platformDefaults);
 
     const cleared = reader.read({}, false);
@@ -148,6 +150,7 @@ describe('model catalog reads', () => {
     expect(first.isCurrent()).toBe(false);
     expect(cleared.isCurrent()).toBe(true);
     expect(onFullItems.mock.calls).toEqual([[freshFull.items]]);
+    expect(onFullPending.mock.calls).toEqual([[true], [true], [false]]);
     expect(onDefaults).toHaveBeenLastCalledWith(freshFull.platformDefaults);
   });
 
@@ -171,7 +174,9 @@ describe('model catalog reads', () => {
     expect(onFullItems).not.toHaveBeenCalled();
     expect(onFullError).toHaveBeenLastCalledWith('读取完整目录失败');
 
-    await expect(reader.read(q, true).catalog).resolves.toBe(filtered);
+    const refresh = reader.read(q, true);
+    await expect(refresh.catalog).resolves.toBe(filtered);
+    await expect(refresh.fullCatalog).resolves.toBe(refreshed);
     expect(onFullItems).toHaveBeenCalledWith(refreshed.items);
     expect(onFullError).toHaveBeenLastCalledWith(null);
     expect(listModels.mock.calls).toEqual([[], [q], [], [q]]);

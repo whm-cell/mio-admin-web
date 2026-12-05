@@ -7,12 +7,14 @@ type CatalogRequest = ReturnType<typeof adminApi.listModels>;
 interface CatalogReaderOptions {
   onFullItems: (items: AdminModelItem[]) => void;
   onFullError: (message: string | null) => void;
+  onFullPending: (pending: boolean) => void;
   onDefaults: (defaults: AdminPlatformDefaultItem[] | null) => void;
 }
 
 export function createModelCatalogReader({
   onFullItems,
   onFullError,
+  onFullPending,
   onDefaults,
 }: CatalogReaderOptions) {
   let fullRequest: CatalogRequest | null = null;
@@ -34,7 +36,7 @@ export function createModelCatalogReader({
       (!fullRequest && (!filtered || !requestedFullCatalog))
     ) {
       requestedFullCatalog = true;
-      onFullError(null);
+      onFullPending(true);
       const request = adminApi.listModels();
       fullRequest = request;
       void request.then(
@@ -42,6 +44,8 @@ export function createModelCatalogReader({
           if (fullRequest !== request) return;
           fullRequest = null;
           onFullItems(catalog.items);
+          onFullError(null);
+          onFullPending(false);
           if (readId > latestDefaultsRead) {
             latestDefaultsRead = readId;
             onDefaults(catalog.platformDefaults ?? null);
@@ -51,12 +55,15 @@ export function createModelCatalogReader({
           if (fullRequest !== request) return;
           fullRequest = null;
           onFullError(error instanceof Error ? error.message : '读取完整目录失败');
+          onFullPending(false);
         },
       );
     }
 
     // Consecutive unfiltered reads can share the same in-flight request.
-    if (!filtered && fullRequest) return { catalog: fullRequest, isCurrent };
+    if (!filtered && fullRequest) {
+      return { catalog: fullRequest, fullCatalog: fullRequest, isCurrent };
+    }
     const catalog = adminApi.listModels(filters).then((result) => {
       if (isCurrent()) {
         latestDefaultsRead = readId;
@@ -64,7 +71,7 @@ export function createModelCatalogReader({
       }
       return result;
     });
-    return { catalog, isCurrent };
+    return { catalog, fullCatalog: fullRequest, isCurrent };
   }
 
   return {

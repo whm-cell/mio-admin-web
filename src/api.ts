@@ -1,3 +1,4 @@
+import { PROVIDER_OPERATIONS } from './types';
 import type {
   AdminAccount,
   AdminAuditLog,
@@ -27,6 +28,7 @@ import type {
   OneLinkPendingCandidate,
   PlatformDefaultUsage,
   ProbeStatus,
+  ProviderOperation,
   RegisterOneLinkSsoResponse,
   RouteRevisionRecord,
   RouteTemplateItem,
@@ -51,6 +53,29 @@ export class ApiClientError extends Error {
   }
 }
 
+export function parseRouteJson(text: string): Record<string, unknown> & {
+  operation: ProviderOperation;
+} {
+  const route: unknown = JSON.parse(text);
+  if (route === null || typeof route !== 'object' || Array.isArray(route)) {
+    throw new Error('路由 JSON 必须为对象');
+  }
+  const fields = route as Record<string, unknown>;
+  const operation = PROVIDER_OPERATIONS.find((candidate) => candidate === fields.operation);
+  if (!operation) throw new Error('路由 JSON 的 operation 无效');
+  return { ...fields, operation };
+}
+
+interface ModelMutationInput {
+  rawModelId: string;
+  displayLabel?: string | null;
+  vendorLabel?: string | null;
+  category?: Category | null;
+  description?: string | null;
+  userVisible?: boolean;
+  callNotes?: string | null;
+}
+
 export const CODE_LABELS: Record<string, string> = {
   ADMIN_UNAUTHORIZED: '管理员登录已过期，请重新登录',
   ADMIN_INVALID_CREDENTIALS: '用户名或密码错误',
@@ -59,9 +84,11 @@ export const CODE_LABELS: Record<string, string> = {
   ADMIN_INPUT_INVALID: '输入参数格式不符合要求',
   MODEL_ALREADY_EXISTS: '该模型 ID 已存在于平台模型主表中',
   MODEL_NOT_FOUND: '未在平台模型主表中找到目标模型',
+  MODEL_ROUTE_REQUIRED: '请先发布并启用该型号的路由，再上架',
   PLATFORM_DEFAULT_IN_USE: '该模型正作为平台默认模型使用，请先在顶部切换或清空平台默认后再操作',
   MODEL_CONTEXT_WINDOW_REQUIRED: '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
   MODEL_HIDDEN: '模型已隐藏，请先开启白名单可见后再设为平台默认',
+  MODEL_USAGE_UNSUPPORTED: '请选择分类为「音乐」的目录模型',
   MODEL_ROUTE_DISABLED: '该用途路由已停用，请先启用路由后再设为平台默认',
   ADAPTER_PENDING: '该用途路由尚未就绪，暂不能设为平台默认',
   TEMPLATE_KEY_TAKEN: '模板唯一标识 (templateKey) 已存在',
@@ -180,23 +207,10 @@ export const adminApi = {
       method: 'DELETE',
     }),
 
-  importModels: (
-    items: {
-      rawModelId: string;
-      displayLabel?: string | null;
-      vendorLabel?: string | null;
-      category?: Category | null;
-      description?: string | null;
-      supplierMetadata?: Record<string, unknown>;
-      userVisible?: boolean;
-      allowUndiscovered?: boolean;
-      callNotes?: string | null;
-    }[],
-    overwriteMetadata = false,
-  ) =>
+  importModels: (items: (ModelMutationInput & { supplierMetadata?: Record<string, unknown> })[]) =>
     request<{ imported: number; updated: number; skipped: number }>('/models/import', {
       method: 'POST',
-      body: JSON.stringify({ items, overwriteMetadata }),
+      body: JSON.stringify({ items }),
     }),
 
   listModels: (
@@ -204,7 +218,7 @@ export const adminApi = {
       q?: string;
       category?: string;
       status?: string;
-      visibility?: string;
+      visibility?: 'visible' | 'hidden';
     } = {},
   ) => {
     const search = new URLSearchParams();
@@ -225,31 +239,13 @@ export const adminApi = {
       body: JSON.stringify({ usage, rawModelId }),
     }),
 
-  createModel: (payload: {
-    rawModelId: string;
-    displayLabel?: string | null;
-    vendorLabel?: string | null;
-    category?: Category | null;
-    description?: string | null;
-    userVisible?: boolean;
-    allowUndiscovered?: boolean;
-    callNotes?: string | null;
-  }) =>
+  createModel: (payload: ModelMutationInput) =>
     request<{ model: Record<string, unknown> }>('/models', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  updateModel: (payload: {
-    rawModelId: string;
-    displayLabel?: string | null;
-    vendorLabel?: string | null;
-    category?: Category | null;
-    description?: string | null;
-    userVisible?: boolean;
-    allowUndiscovered?: boolean;
-    callNotes?: string | null;
-  }) =>
+  updateModel: (payload: ModelMutationInput) =>
     request<{ model: Record<string, unknown> }>('/models', {
       method: 'PATCH',
       body: JSON.stringify(payload),
@@ -288,7 +284,7 @@ export const adminApi = {
       body: JSON.stringify({ routes, ...(summary ? { summary } : {}) }),
     }),
 
-  deleteRoute: (rawModelId: string, operation: 'chat' | 'image.generate', summary?: string) =>
+  deleteRoute: (rawModelId: string, operation: ProviderOperation, summary?: string) =>
     request<{ deleted: { id: string; declarationVersion: number; action: string } }>('/routes', {
       method: 'DELETE',
       body: JSON.stringify({ rawModelId, operation, ...(summary ? { summary } : {}) }),
