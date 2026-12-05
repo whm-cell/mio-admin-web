@@ -150,7 +150,6 @@ describe('adminApi', () => {
           configuredDisabled: 0,
           pendingRoutes: 0,
           hiddenFromUsers: 0,
-          curatedUndiscovered: 0,
         },
         items: [],
         platformDefaults,
@@ -215,6 +214,57 @@ describe('adminApi', () => {
         },
       ]),
     );
+  });
+
+  it('serializes the catalog import, create and update contracts', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ imported: 1, updated: 0, skipped: 0 }))
+      .mockResolvedValueOnce(jsonResponse({ model: { rawModelId: 'fixture/manual' } }, 201))
+      .mockResolvedValueOnce(jsonResponse({ model: { rawModelId: 'fixture/manual' } }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const items = [
+      {
+        rawModelId: 'fixture/import',
+        category: 'image' as const,
+        supplierMetadata: { description: '上游描述' },
+      },
+    ];
+    const create = {
+      rawModelId: 'fixture/manual',
+      displayLabel: '新建型号',
+      vendorLabel: null,
+      category: 'chat' as const,
+      description: null,
+      callNotes: null,
+    };
+    const update = { rawModelId: create.rawModelId, userVisible: true };
+
+    await adminApi.importModels(items);
+    await adminApi.createModel(create);
+    await adminApi.updateModel(update);
+
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      ['/api/v1/admin/models/import', 'POST', JSON.stringify({ items })],
+      ['/api/v1/admin/models', 'POST', JSON.stringify(create)],
+      ['/api/v1/admin/models', 'PATCH', JSON.stringify(update)],
+    ]);
+  });
+
+  it('localizes the visibility conflict when a model has no enabled route', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ error: { code: 'MODEL_ROUTE_REQUIRED' } }, 409)),
+    );
+
+    await expect(
+      adminApi.updateModel({ rawModelId: 'fixture/manual', userVisible: true }),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'MODEL_ROUTE_REQUIRED',
+      message: '请先发布并启用该型号的路由，再上架',
+    });
   });
 
   it.each([

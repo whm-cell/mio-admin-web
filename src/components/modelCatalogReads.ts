@@ -56,7 +56,9 @@ export function createModelCatalogReader({
     }
 
     // Consecutive unfiltered reads can share the same in-flight request.
-    if (!filtered && fullRequest) return { catalog: fullRequest, isCurrent };
+    if (!filtered && fullRequest) {
+      return { catalog: fullRequest, fullCatalog: fullRequest, isCurrent };
+    }
     const catalog = adminApi.listModels(filters).then((result) => {
       if (isCurrent()) {
         latestDefaultsRead = readId;
@@ -64,7 +66,7 @@ export function createModelCatalogReader({
       }
       return result;
     });
-    return { catalog, isCurrent };
+    return { catalog, fullCatalog: fullRequest, isCurrent };
   }
 
   return {

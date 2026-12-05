@@ -1,0 +1,741 @@
+import { Children, isValidElement } from 'react';
+import type { DependencyList, ReactElement, ReactNode } from 'react';
+import type * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ModelCatalogPage } from '../src/components/ModelCatalogPage';
+import { RouteEditorDrawer } from '../src/components/RouteEditorDrawer';
+import { BatchChatContextModal } from '../src/components/BatchChatContextModal';
+import { PlatformDefaultActions } from '../src/components/PlatformDefaultsCard';
+import type {
+  AdminModelItem,
+  AdminPlatformDefaultItem,
+  DiscoveryCandidateItem,
+  ProbeStatus,
+} from '../src/types';
+
+const renderContext = vi.hoisted(() => ({ current: null as HookFrame | null }));
+
+// Vitest runs in Node. Keep hook state between event calls and use React's real server renderer.
+vi.mock('react', async (importOriginal) => {
+  const react = await importOriginal<typeof React>();
+  return {
+    ...react,
+    useState<T>(initial: T | (() => T)) {
+      return renderContext.current ? renderContext.current.state(initial) : react.useState(initial);
+    },
+    useRef<T>(initial: T) {
+      return renderContext.current
+        ? renderContext.current.slot(() => ({ current: initial }))
+        : react.useRef(initial);
+    },
+    useMemo<T>(calculate: () => T, deps: DependencyList) {
+      return renderContext.current
+        ? renderContext.current.memo(calculate, deps)
+        : react.useMemo(calculate, deps);
+    },
+    useCallback<T extends (...args: never[]) => unknown>(callback: T, deps: DependencyList) {
+      return renderContext.current
+        ? renderContext.current.memo(() => callback, deps)
+        : react.useCallback(callback, deps);
+    },
+    useEffect(effect: () => void | (() => void), deps: DependencyList) {
+      if (renderContext.current) renderContext.current.effect(effect, deps);
+      else react.useEffect(effect, deps);
+    },
+  };
+});
+
+interface HookSlot {
+  value: unknown;
+  deps?: DependencyList;
+  cleanup?: () => void;
+}
+
+class HookFrame {
+  private index = 0;
+  private readonly slots: HookSlot[] = [];
+  private readonly effects: (() => void)[] = [];
+
+  private next(initialize: () => unknown): HookSlot {
+    const index = this.index++;
+    return (this.slots[index] ??= { value: initialize() });
+  }
+
+  slot<T>(initialize: () => T): T {
+    return this.next(initialize).value as T;
+  }
+
+  state<T>(initial: T | (() => T)): [T, (update: T | ((value: T) => T)) => void] {
+    const slot = this.next(() =>
+      typeof initial === 'function' ? (initial as () => T)() : initial,
+    );
+    return [
+      slot.value as T,
+      (update) => {
+        slot.value =
+          typeof update === 'function' ? (update as (value: T) => T)(slot.value as T) : update;
+      },
+    ];
+  }
+
+  private dependenciesChanged(slot: HookSlot, deps: DependencyList): boolean {
+    return (
+      slot.deps?.length !== deps.length ||
+      deps.some((value, i) => !Object.is(slot.deps?.[i], value))
+    );
+  }
+
+  memo<T>(calculate: () => T, deps: DependencyList): T {
+    const slot = this.next(() => undefined);
+    if (this.dependenciesChanged(slot, deps)) {
+      slot.value = calculate();
+      slot.deps = deps;
+    }
+    return slot.value as T;
+  }
+
+  effect(effect: () => void | (() => void), deps: DependencyList) {
+    const slot = this.next(() => undefined);
+    if (this.dependenciesChanged(slot, deps)) {
+      slot.deps = deps;
+      this.effects.push(() => {
+        slot.cleanup?.();
+        slot.cleanup = effect() ?? undefined;
+      });
+    }
+  }
+
+  render(renderComponent: () => ReactNode): ReactNode {
+    this.index = 0;
+    const previous = renderContext.current;
+    renderContext.current = this;
+    try {
+      return renderComponent();
+    } finally {
+      renderContext.current = previous;
+      for (const effect of this.effects.splice(0)) effect();
+    }
+  }
+}
+
+type Element = ReactElement<Record<string, unknown> & { children?: ReactNode }>;
+type Writes = Record<string, () => Response>;
+
+const modelId = 'fixture/chat';
+const timestamp = '2026-12-04T12:00:00Z';
+const refreshWarning = '写入已生效，但目录刷新失败，请点击刷新';
+
+const model: AdminModelItem = {
+  rawModelId: modelId,
+  displayLabel: '原始名称',
+  vendorLabel: 'fixture-vendor',
+  category: 'chat',
+  description: null,
+  originSource: 'admin-manual',
+  inBenchmarkCatalog: false,
+  inLatestProbe: false,
+  benchmarkMetadata: null,
+  benchmarkLastSeenAt: null,
+  userDiscoveredCount: 0,
+  userVerifiedChatCount: 0,
+  userVerifiedImageCount: 0,
+  userVerifiedVideoCount: 0,
+  policy: {
+    userVisible: true,
+    displayLabel: null,
+    callNotes: null,
+    updatedBy: null,
+    updatedAt: null,
+  },
+  chatRoute: {
+    rawModelId: modelId,
+    operation: 'chat',
+    enabled: true,
+    driver: 'fixture-chat-driver',
+    submitPath: '/fixture/chat',
+    capabilityMetadata: { contextWindow: 8000, maxOutputTokens: 500 },
+  },
+  imageRoute: null,
+  videoRoute: null,
+  chatRouteMeta: {
+    enabled: true,
+    declarationVersion: 1,
+    driver: 'fixture-chat-driver',
+    vendor: 'fixture-vendor',
+    updatedAt: timestamp,
+  },
+  imageRouteMeta: null,
+  videoRouteMeta: null,
+  createdAt: timestamp,
+  updatedAt: timestamp,
+};
+
+const candidate: DiscoveryCandidateItem = {
+  rawModelId: 'fixture/import',
+  suggestedCategory: 'chat',
+  suggestedVendor: 'fixture-vendor',
+  supplierMetadata: { description: '测试候选' },
+  importState: 'new',
+  lastSeenAt: timestamp,
+};
+
+const probeStatus: ProbeStatus = {
+  hasSavedKey: true,
+  maskedHint: 'fixture',
+  keyVersion: 1,
+  lastProbedAt: timestamp,
+  lastProbeStatus: 'connected',
+  lastProbeCount: 1,
+  lastProbeError: null,
+  updatedBy: null,
+  updatedAt: timestamp,
+};
+
+function allElements(children: ReactNode): Element[] {
+  return Children.toArray(children).flatMap((child) =>
+    isValidElement<Element['props']>(child) ? [child, ...allElements(child.props.children)] : [],
+  );
+}
+
+function element(tree: ReactNode, filter: (node: Element) => boolean): Element {
+  const match = allElements(tree).find(filter);
+  if (!match) throw new Error(`Missing element: ${filter.toString()}`);
+  return match;
+}
+
+function textContent(children: ReactNode): string {
+  return Children.toArray(children)
+    .map((child) =>
+      isValidElement<Element['props']>(child) ? textContent(child.props.children) : String(child),
+    )
+    .join('');
+}
+
+function button(tree: ReactNode, label: string): Element {
+  return element(
+    tree,
+    (node) => node.type === 'button' && textContent(node.props.children).trim() === label,
+  );
+}
+
+function fire(node: Element, event: 'onClick' | 'onChange' | 'onSubmit', input?: unknown) {
+  const handler = node.props[event];
+  if (typeof handler !== 'function') throw new Error(`Missing handler: ${event}`);
+  void handler(input);
+}
+
+function component<Props extends object>(
+  tree: ReactNode,
+  type: (props: Props) => ReactNode,
+): Props {
+  return element(tree, (node) => node.type === type).props as Props;
+}
+
+function dialog(tree: ReactNode, title: string): Element {
+  return element(
+    tree,
+    (node) => node.props.role === 'dialog' && node.props['aria-labelledby'] === title,
+  );
+}
+
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), { status });
+}
+
+function catalog(
+  items: AdminModelItem[] = [model],
+  platformDefaults: AdminPlatformDefaultItem[] = [],
+) {
+  return json({
+    items,
+    platformDefaults,
+    summary: {
+      totalModels: items.length,
+      benchmarkModels: 0,
+      configuredEnabled: 1,
+      configuredDisabled: 0,
+      pendingRoutes: 0,
+      hiddenFromUsers: 0,
+    },
+  });
+}
+
+function mockRequests(writes: Writes = {}) {
+  const reads = {
+    full: (): Response | Promise<Response> => catalog(),
+    filtered: (): Response | Promise<Response> => catalog(),
+  };
+  const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+    const path = String(input).replace('/api/v1/admin', '');
+    const method = init?.method ?? 'GET';
+    if (method === 'GET') {
+      if (path === '/models') return reads.full();
+      if (path.startsWith('/models?')) return reads.filtered();
+      if (path === '/onelink/probe') return json(probeStatus);
+      if (path === '/onelink/candidates') return json({ candidates: [candidate] });
+      if (path === '/templates') {
+        return json({
+          items: [],
+          categories: ['chat', 'image'],
+          drivers: { chat: ['fixture-chat-driver'], image: ['fixture-image-driver'] },
+        });
+      }
+    }
+    const write = writes[`${method} ${path}`];
+    if (write) return write();
+    throw new Error(`Unexpected ${method} ${path}`);
+  });
+  vi.stubGlobal('fetch', fetchMock);
+  return {
+    reads,
+    catalogGets: () =>
+      fetchMock.mock.calls
+        .filter(([path, init]) => String(path).startsWith('/api/v1/admin/models') && !init?.method)
+        .map(([path]) => String(path)),
+    writes: () =>
+      fetchMock.mock.calls
+        .filter(([, init]) => init?.method)
+        .map(([path, init]) => ({
+          path,
+          method: init!.method,
+          body: JSON.parse(String(init?.body)) as unknown,
+        })),
+  };
+}
+
+async function mountPage() {
+  const frame = new HookFrame();
+  const view = () => frame.render(ModelCatalogPage);
+  view();
+  await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(modelId));
+  return view;
+}
+
+function setFilter(view: () => ReactNode, query: string) {
+  const search = element(view(), (node) =>
+    String(node.props.placeholder).startsWith('搜索模型 ID'),
+  );
+  fire(search, 'onChange', { target: { value: query } });
+  view();
+}
+
+const readFailed = () => json({ error: { code: 'FIXTURE_READ_FAILED' } }, 503);
+const published = () => json({ total: 1, inserted: 0, updated: 1, unchanged: 0 });
+
+describe('model catalog administration', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('renders an import failure in the selected-candidates dialog and imports hidden on success', async () => {
+    let acceptImport = false;
+    const requests = mockRequests({
+      'POST /models/import': () =>
+        acceptImport
+          ? json({ imported: 1, updated: 0, skipped: 0 })
+          : json({ error: { code: 'ADMIN_INPUT_INVALID' } }, 400),
+    });
+    const view = await mountPage();
+    fire(button(view(), '从探测缓存勾选导入'), 'onClick');
+    const importDialog = () => dialog(view(), 'model-import-title');
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(importDialog())).toContain('导入的模型默认隐藏'),
+    );
+
+    const submit = () => fire(button(importDialog(), '确认导入已勾选模型 (1)'), 'onClick');
+    submit();
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(importDialog())).toMatch(
+        /role="alert"[^>]*>输入参数格式不符合要求/,
+      ),
+    );
+    expect(requests.catalogGets()).toHaveLength(1);
+
+    acceptImport = true;
+    requests.reads.full = readFailed;
+    submit();
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(refreshWarning));
+    const html = renderToStaticMarkup(view());
+    expect(html).toContain('已导入 1 个模型（默认隐藏，待配置并启用路由后上架；跳过已存在 0 个）');
+    expect(html).not.toContain('model-import-title');
+    expect(requests.writes()).toEqual(
+      Array.from({ length: 2 }, () => ({
+        path: '/api/v1/admin/models/import',
+        method: 'POST',
+        body: {
+          items: [
+            {
+              rawModelId: candidate.rawModelId,
+              vendorLabel: candidate.suggestedVendor,
+              category: candidate.suggestedCategory,
+              supplierMetadata: candidate.supplierMetadata,
+            },
+          ],
+        },
+      })),
+    );
+  });
+
+  it('renders a create error inside its dialog and can open the new hidden model outside the filter', async () => {
+    const createdId = 'fixture/manual';
+    let acceptCreate = false;
+    const requests = mockRequests({
+      'POST /models': () =>
+        acceptCreate
+          ? json({ model: { rawModelId: createdId } }, 201)
+          : json({ error: { code: 'MODEL_ALREADY_EXISTS' } }, 409),
+    });
+    const view = await mountPage();
+    setFilter(view, modelId);
+    fire(button(view(), '新建平台模型'), 'onClick');
+    const createDialog = () => dialog(view(), 'model-create-title');
+    let html = renderToStaticMarkup(createDialog());
+    expect(html).toContain('新建模型默认隐藏。请先发布并启用路由，再上架。');
+    expect(html.match(/type="checkbox"/g)).toHaveLength(1);
+    fire(
+      element(createDialog(), (node) => node.type === 'input' && node.props.required === true),
+      'onChange',
+      {
+        target: { value: createdId },
+      },
+    );
+    const submit = () =>
+      fire(
+        element(createDialog(), (node) => node.type === 'form'),
+        'onSubmit',
+        { preventDefault() {} },
+      );
+    submit();
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(createDialog())).toMatch(
+        /role="alert"[^>]*>该模型 ID 已存在于平台模型主表中/,
+      ),
+    );
+
+    acceptCreate = true;
+    requests.reads.full = () =>
+      catalog([
+        model,
+        {
+          ...model,
+          rawModelId: createdId,
+          chatRoute: null,
+          chatRouteMeta: null,
+          policy: { ...model.policy, userVisible: false },
+        },
+      ]);
+    requests.reads.filtered = readFailed;
+    submit();
+    await vi.waitFor(() => {
+      const drawer = component(view(), RouteEditorDrawer);
+      expect(drawer.model?.rawModelId).toBe(createdId);
+      expect(renderToStaticMarkup(drawer.catalogRefreshAlert)).toContain(refreshWarning);
+    });
+    html = renderToStaticMarkup(view());
+    expect(html).toContain(`已新建平台模型 ${createdId}（默认隐藏）`);
+    expect(html).not.toContain('model-create-title');
+    expect(requests.writes()).toHaveLength(2);
+    expect(requests.writes()[1]?.body).toEqual({
+      rawModelId: createdId,
+      displayLabel: null,
+      vendorLabel: null,
+      category: 'image',
+      description: null,
+      callNotes: null,
+    });
+  });
+
+  it.each(['full', 'filtered'] as const)(
+    'acknowledges metadata PATCH and keeps its drawer open when the %s catalog read fails',
+    async (failedRead) => {
+      const requests = mockRequests({
+        'PATCH /models': () => json({ model: { rawModelId: modelId } }),
+      });
+      const view = await mountPage();
+      const filteredModel = { ...model, displayLabel: '筛选目录的新名称' };
+      requests.reads.filtered = () => catalog([filteredModel]);
+      setFilter(view, modelId);
+      await vi.waitFor(() =>
+        expect(renderToStaticMarkup(view())).toContain(filteredModel.displayLabel),
+      );
+
+      const drawerFrame = new HookFrame();
+      const drawer = () =>
+        drawerFrame.render(() => RouteEditorDrawer(component(view(), RouteEditorDrawer)));
+      fire(button(view(), '编辑'), 'onClick');
+      component(view(), RouteEditorDrawer).onClose();
+      fire(button(view(), '编辑'), 'onClick');
+      expect(component(view(), RouteEditorDrawer).model?.displayLabel).toBe(
+        filteredModel.displayLabel,
+      );
+      drawer();
+      fire(
+        element(
+          drawer(),
+          (node) => node.type === 'input' && node.props.value === filteredModel.displayLabel,
+        ),
+        'onChange',
+        {
+          target: { value: '保存后的名称' },
+        },
+      );
+      requests.reads[failedRead] = readFailed;
+      fire(button(drawer(), '保存模型属性'), 'onClick');
+
+      await vi.waitFor(() => {
+        const html = renderToStaticMarkup(drawer());
+        expect(html).toContain('模型基础信息、可见性与调用要求已保存生效');
+        expect(html).toContain(refreshWarning);
+      });
+      expect(requests.writes()).toEqual([
+        {
+          path: '/api/v1/admin/models',
+          method: 'PATCH',
+          body: {
+            rawModelId: modelId,
+            displayLabel: '保存后的名称',
+            vendorLabel: 'fixture-vendor',
+            category: 'chat',
+            description: null,
+            userVisible: true,
+            callNotes: null,
+          },
+        },
+      ]);
+      expect(requests.catalogGets().slice(-2)).toEqual([
+        '/api/v1/admin/models',
+        '/api/v1/admin/models?q=fixture%2Fchat',
+      ]);
+
+      requests.reads[failedRead] = () => catalog([filteredModel]);
+      fire(button(drawer(), '刷新'), 'onClick');
+      await vi.waitFor(() => expect(renderToStaticMarkup(drawer())).not.toContain(refreshWarning));
+      expect(requests.writes()).toHaveLength(1);
+    },
+  );
+
+  it('keeps discovery candidates and their selection available while the follow-up reads are pending', async () => {
+    const requests = mockRequests({
+      'POST /onelink/discover': () =>
+        json({
+          status: 'connected',
+          checkedAt: timestamp,
+          discoveredCount: 1,
+          newCount: 1,
+          existingCount: 0,
+          ignoredCount: 0,
+          totalCatalogCount: 1,
+          savedKey: false,
+          error: null,
+          candidates: [candidate],
+        }),
+    });
+    const view = await mountPage();
+    let finishRead!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      finishRead = resolve;
+    });
+    requests.reads.full = () => pending;
+    fire(button(view(), '用已存 Key 加载 (fixture)'), 'onClick');
+    const importDialog = () => dialog(view(), 'model-import-title');
+    await vi.waitFor(() =>
+      expect(button(importDialog(), '确认导入已勾选模型 (1)').props.disabled).toBe(false),
+    );
+    fire(button(importDialog(), '清空勾选'), 'onClick');
+
+    finishRead(catalog());
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).not.toContain('animate-spin'));
+    expect(button(importDialog(), '确认导入已勾选模型 (0)').props.disabled).toBe(true);
+    expect(requests.writes()).toEqual([
+      { path: '/api/v1/admin/onelink/discover', method: 'POST', body: {} },
+    ]);
+  });
+
+  it('reports the route-required conflict on quick visibility changes before any refresh', async () => {
+    const requests = mockRequests({
+      'PATCH /models': () => json({ error: { code: 'MODEL_ROUTE_REQUIRED' } }, 409),
+    });
+    const view = await mountPage();
+    requests.reads.filtered = () =>
+      catalog([
+        {
+          ...model,
+          policy: { ...model.policy, userVisible: false },
+          chatRoute: null,
+          chatRouteMeta: null,
+        },
+      ]);
+    setFilter(view, modelId);
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain('已隐藏阻断'));
+    fire(button(view(), '已隐藏阻断'), 'onClick');
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(view())).toContain('请先发布并启用该型号的路由，再上架'),
+    );
+    expect(requests.catalogGets()).toHaveLength(2);
+    expect(requests.writes()).toEqual([
+      {
+        path: '/api/v1/admin/models',
+        method: 'PATCH',
+        body: { rawModelId: modelId, userVisible: true },
+      },
+    ]);
+  });
+
+  it('retains the confirmed platform default if both catalog reads fail', async () => {
+    const current: AdminPlatformDefaultItem = {
+      usage: 'chat',
+      rawModelId: modelId,
+      modelRef: `onelink:${modelId}`,
+      displayLabel: '写入返回的默认名称',
+      updatedBy: 'fixture-admin',
+      updatedAt: timestamp,
+    };
+    const requests = mockRequests({
+      'PUT /models/defaults': () => json({ platformDefaults: [current] }),
+    });
+    const view = await mountPage();
+    setFilter(view, modelId);
+    await vi.waitFor(() => expect(requests.catalogGets()).toHaveLength(2));
+    requests.reads.full = readFailed;
+    requests.reads.filtered = readFailed;
+
+    const rowActions = PlatformDefaultActions(component(view(), PlatformDefaultActions));
+    fire(button(rowActions, '设为默认 · 对话'), 'onClick');
+    await vi.waitFor(() => {
+      const html = renderToStaticMarkup(view());
+      expect(html).toContain(current.displayLabel);
+      expect(html).toContain(refreshWarning);
+    });
+    expect(requests.writes()).toEqual([
+      {
+        path: '/api/v1/admin/models/defaults',
+        method: 'PUT',
+        body: { usage: 'chat', rawModelId: modelId },
+      },
+    ]);
+  });
+
+  it.each(['POST', 'DELETE'] as const)(
+    'closes the route drawer after a confirmed %s and reports a failed catalog refresh',
+    async (method) => {
+      const requests = mockRequests({
+        'POST /routes': published,
+        'DELETE /routes': () =>
+          json({ deleted: { id: 'revision-1', declarationVersion: 2, action: 'delete' } }),
+      });
+      const view = await mountPage();
+      requests.reads.full = readFailed;
+      fire(button(view(), '编辑'), 'onClick');
+      const frame = new HookFrame();
+      const drawer = () =>
+        frame.render(() => RouteEditorDrawer(component(view(), RouteEditorDrawer)));
+      drawer();
+      if (method === 'POST') {
+        fire(button(drawer(), '预览差异并发布路由'), 'onClick');
+        fire(button(drawer(), '确认发布并写入版本历史'), 'onClick');
+      } else {
+        vi.stubGlobal('window', { confirm: () => true });
+        fire(button(drawer(), '删除当前路由'), 'onClick');
+      }
+      await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(refreshWarning));
+      expect(allElements(view()).some((node) => node.type === RouteEditorDrawer)).toBe(false);
+      expect(requests.writes()).toEqual([
+        {
+          path: '/api/v1/admin/routes',
+          method,
+          body:
+            method === 'POST'
+              ? { route: model.chatRoute }
+              : { rawModelId: modelId, operation: 'chat', summary: '后台手动删除 chat 路由' },
+        },
+      ]);
+    },
+  );
+
+  it('keeps a deleted model out of the table when the refresh fails', async () => {
+    const requests = mockRequests({
+      'DELETE /models': () => json({ ok: true, rawModelId: modelId, deletedRoutesCount: 1 }),
+    });
+    const view = await mountPage();
+    requests.reads.full = readFailed;
+    fire(
+      element(view(), (node) => node.type === 'button' && node.props.title === '删除该模型'),
+      'onClick',
+    );
+    fire(button(view(), '确认删除'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(refreshWarning));
+    expect(
+      allElements(view()).some(
+        (node) => node.type === 'tr' && textContent(node.props.children).includes(modelId),
+      ),
+    ).toBe(false);
+    expect(requests.writes()).toHaveLength(1);
+  });
+
+  it('refreshes the catalog after bulk JSON publishing without repeating the publish', async () => {
+    const requests = mockRequests({ 'POST /routes': published });
+    const view = await mountPage();
+    fire(button(view(), '批量导入/导出路由'), 'onClick');
+    requests.reads.full = readFailed;
+    fire(button(view(), '校验并批量发布'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(refreshWarning));
+    expect(renderToStaticMarkup(view())).toContain(
+      '批量发布完成：新增 0 条，更新 1 条，未变化 0 条',
+    );
+    expect(requests.writes()).toEqual([
+      {
+        path: '/api/v1/admin/routes',
+        method: 'POST',
+        body: { routes: [model.chatRoute], summary: 'Web 后台批量导入路由' },
+      },
+    ]);
+  });
+
+  it('uses the existing batch contextWindow publish path and reports a failed catalog refresh separately', async () => {
+    const requests = mockRequests({ 'POST /routes': published });
+    const view = await mountPage();
+    const category = element(
+      view(),
+      (node) => node.type === 'select' && textContent(node.props.children).includes('全部模态'),
+    );
+    fire(category, 'onChange', { target: { value: 'chat' } });
+    fire(
+      element(view(), (node) => node.props['aria-label'] === `选择 ${modelId}`),
+      'onChange',
+      { target: { checked: true } },
+    );
+    fire(button(view(), '批量设置上下文窗口 (1)'), 'onClick');
+    const frame = new HookFrame();
+    const batch = () =>
+      frame.render(() => BatchChatContextModal(component(view(), BatchChatContextModal)));
+    fire(
+      element(batch(), (node) => node.type === 'input' && node.props.type === 'number'),
+      'onChange',
+      {
+        target: { value: '16000' },
+      },
+    );
+    requests.reads.filtered = readFailed;
+    fire(
+      element(batch(), (node) => node.type === 'form'),
+      'onSubmit',
+      { preventDefault() {} },
+    );
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain(refreshWarning));
+    expect(renderToStaticMarkup(view())).toContain('批量更新文本路由完成');
+    expect(requests.writes()).toEqual([
+      {
+        path: '/api/v1/admin/routes',
+        method: 'POST',
+        body: {
+          routes: [
+            {
+              ...model.chatRoute,
+              capabilityMetadata: { contextWindow: 16000, maxOutputTokens: 500 },
+            },
+          ],
+          summary: '批量设置 1 条文本路由 contextWindow=16000',
+        },
+      },
+    ]);
+  });
+});

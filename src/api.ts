@@ -51,6 +51,16 @@ export class ApiClientError extends Error {
   }
 }
 
+interface ModelMutationInput {
+  rawModelId: string;
+  displayLabel?: string | null;
+  vendorLabel?: string | null;
+  category?: Category | null;
+  description?: string | null;
+  userVisible?: boolean;
+  callNotes?: string | null;
+}
+
 export const CODE_LABELS: Record<string, string> = {
   ADMIN_UNAUTHORIZED: '管理员登录已过期，请重新登录',
   ADMIN_INVALID_CREDENTIALS: '用户名或密码错误',
@@ -59,6 +69,7 @@ export const CODE_LABELS: Record<string, string> = {
   ADMIN_INPUT_INVALID: '输入参数格式不符合要求',
   MODEL_ALREADY_EXISTS: '该模型 ID 已存在于平台模型主表中',
   MODEL_NOT_FOUND: '未在平台模型主表中找到目标模型',
+  MODEL_ROUTE_REQUIRED: '请先发布并启用该型号的路由，再上架',
   PLATFORM_DEFAULT_IN_USE: '该模型正作为平台默认模型使用，请先在顶部切换或清空平台默认后再操作',
   MODEL_CONTEXT_WINDOW_REQUIRED: '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
   MODEL_HIDDEN: '模型已隐藏，请先开启白名单可见后再设为平台默认',
@@ -180,23 +191,10 @@ export const adminApi = {
       method: 'DELETE',
     }),
 
-  importModels: (
-    items: {
-      rawModelId: string;
-      displayLabel?: string | null;
-      vendorLabel?: string | null;
-      category?: Category | null;
-      description?: string | null;
-      supplierMetadata?: Record<string, unknown>;
-      userVisible?: boolean;
-      allowUndiscovered?: boolean;
-      callNotes?: string | null;
-    }[],
-    overwriteMetadata = false,
-  ) =>
+  importModels: (items: (ModelMutationInput & { supplierMetadata?: Record<string, unknown> })[]) =>
     request<{ imported: number; updated: number; skipped: number }>('/models/import', {
       method: 'POST',
-      body: JSON.stringify({ items, overwriteMetadata }),
+      body: JSON.stringify({ items }),
     }),
 
   listModels: (
@@ -204,7 +202,7 @@ export const adminApi = {
       q?: string;
       category?: string;
       status?: string;
-      visibility?: string;
+      visibility?: 'visible' | 'hidden';
     } = {},
   ) => {
     const search = new URLSearchParams();
@@ -225,31 +223,13 @@ export const adminApi = {
       body: JSON.stringify({ usage, rawModelId }),
     }),
 
-  createModel: (payload: {
-    rawModelId: string;
-    displayLabel?: string | null;
-    vendorLabel?: string | null;
-    category?: Category | null;
-    description?: string | null;
-    userVisible?: boolean;
-    allowUndiscovered?: boolean;
-    callNotes?: string | null;
-  }) =>
+  createModel: (payload: ModelMutationInput) =>
     request<{ model: Record<string, unknown> }>('/models', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  updateModel: (payload: {
-    rawModelId: string;
-    displayLabel?: string | null;
-    vendorLabel?: string | null;
-    category?: Category | null;
-    description?: string | null;
-    userVisible?: boolean;
-    allowUndiscovered?: boolean;
-    callNotes?: string | null;
-  }) =>
+  updateModel: (payload: ModelMutationInput) =>
     request<{ model: Record<string, unknown> }>('/models', {
       method: 'PATCH',
       body: JSON.stringify(payload),

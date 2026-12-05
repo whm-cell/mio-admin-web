@@ -44,7 +44,6 @@ export interface DiscoveryResult {
 
 export interface AdminModelPolicy {
   userVisible: boolean;
-  allowUndiscovered: boolean;
   displayLabel: string | null;
   callNotes: string | null;
   updatedBy: string | null;
@@ -103,7 +102,6 @@ export interface AdminCatalogSummary {
   configuredDisabled: number;
   pendingRoutes: number;
   hiddenFromUsers: number;
-  curatedUndiscovered: number;
 }
 
 export interface RouteTemplateUiHints {

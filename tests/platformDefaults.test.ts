@@ -45,7 +45,6 @@ function makeModel(rawModelId: string, overrides: Partial<AdminModelItem> = {}):
     userVerifiedVideoCount: 0,
     policy: {
       userVisible: true,
-      allowUndiscovered: false,
       displayLabel: null,
       callNotes: null,
       updatedBy: null,

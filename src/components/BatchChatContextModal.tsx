@@ -51,6 +51,7 @@ export function BatchChatContextModal({
     }
 
     setSubmitting(true);
+    let result;
     try {
       const routes = targets.map((item) =>
         buildChatContextWindowRoutePatch(item, mode === 'clear' ? null : parsedValue, {
@@ -64,19 +65,20 @@ export function BatchChatContextModal({
         (mode === 'clear'
           ? `批量清空 ${targets.length} 条文本路由 contextWindow`
           : `批量设置 ${targets.length} 条文本路由 contextWindow=${parsedValue}`);
-      const res = await adminApi.publishBatchRoutes(routes, summaryText);
-      const label =
-        mode === 'clear'
-          ? '已清空上下文窗口'
-          : `上下文窗口=${formatContextWindowTokens(parsedValue!)} (${parsedValue!.toLocaleString('en-US')})`;
-      onPublished(
-        `批量更新文本路由完成（${label}）：更新 ${res.updated} 条，未变化 ${res.unchanged} 条`,
-      );
+      result = await adminApi.publishBatchRoutes(routes, summaryText);
     } catch (err) {
       setFormError(err instanceof Error ? err.message : '批量更新文本路由上下文失败');
+      return;
     } finally {
       setSubmitting(false);
     }
+    const label =
+      mode === 'clear'
+        ? '已清空上下文窗口'
+        : `上下文窗口=${formatContextWindowTokens(parsedValue!)} (${parsedValue!.toLocaleString('en-US')})`;
+    onPublished(
+      `批量更新文本路由完成（${label}）：更新 ${result.updated} 条，未变化 ${result.unchanged} 条`,
+    );
   };
 
   return (

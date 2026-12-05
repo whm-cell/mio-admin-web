@@ -11,6 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import { adminApi } from '../api';
 import type { AdminModelItem, Category, RouteTemplateItem } from '../types';
 import { CHAT_CONTEXT_WINDOW_SHORTCUTS } from './chatContextWindow';
@@ -20,6 +21,7 @@ interface RouteEditorDrawerProps {
   templates: RouteTemplateItem[];
   drivers: { chat: string[]; image: string[] };
   categories: Category[];
+  catalogRefreshAlert: ReactNode;
   onClose: () => void;
   onSaved: () => void;
   onTemplateSaved: () => void;
@@ -99,6 +101,7 @@ export function RouteEditorDrawer({
   templates,
   drivers,
   categories,
+  catalogRefreshAlert,
   onClose,
   onSaved,
   onTemplateSaved,
@@ -108,7 +111,6 @@ export function RouteEditorDrawer({
 
   // Model metadata & policy state
   const [userVisible, setUserVisible] = useState(true);
-  const [allowUndiscovered, setAllowUndiscovered] = useState(false);
   const [displayLabel, setDisplayLabel] = useState('');
   const [vendorLabel, setVendorLabel] = useState('');
   const [category, setCategory] = useState<string>('');
@@ -146,14 +148,11 @@ export function RouteEditorDrawer({
   useEffect(() => {
     if (!model) return;
     setUserVisible(model.policy.userVisible);
-    setAllowUndiscovered(model.policy.allowUndiscovered);
     setDisplayLabel(model.displayLabel ?? '');
     setVendorLabel(model.vendorLabel ?? '');
     setCategory(model.category ?? '');
     setDescription(model.description ?? '');
     setCallNotes(model.policy.callNotes ?? '');
-    setModelNotice(null);
-    setRouteError(null);
     setShowDiffConfirm(false);
     setSaveTplOpen(false);
     setChangeSummary('');
@@ -289,16 +288,16 @@ export function RouteEditorDrawer({
         category: (category as Category) || null,
         description: description.trim() || null,
         userVisible,
-        allowUndiscovered,
         callNotes: callNotes.trim() || null,
       });
-      setModelNotice('模型基础信息、可见性与调用要求已保存生效');
-      onSaved();
     } catch (err) {
       setRouteError(err instanceof Error ? err.message : '保存模型信息失败');
+      return;
     } finally {
       setSavingModel(false);
     }
+    setModelNotice('模型基础信息、可见性与调用要求已保存生效');
+    onSaved();
   };
 
   const handleDeleteCurrentRoute = async () => {
@@ -318,13 +317,14 @@ export function RouteEditorDrawer({
         activeOperation,
         `后台手动删除 ${activeOperation} 路由`,
       );
-      onSaved();
-      onClose();
     } catch (err) {
       setRouteError(err instanceof Error ? err.message : '删除路由失败');
+      return;
     } finally {
       setDeletingRoute(false);
     }
+    onClose();
+    onSaved();
   };
 
   const handleSaveAsTemplate = async () => {
@@ -378,14 +378,14 @@ export function RouteEditorDrawer({
     try {
       const payload = { ...routeDraft, rawModelId: targetModelId };
       await adminApi.publishRoute(payload, changeSummary.trim() || undefined);
-      setShowDiffConfirm(false);
-      onSaved();
-      onClose();
     } catch (err) {
       setRouteError(err instanceof Error ? err.message : '发布模型路由失败');
+      return;
     } finally {
       setPublishing(false);
     }
+    onClose();
+    onSaved();
   };
 
   const toggleStringItem = (list: string[], value: string): string[] =>
@@ -420,11 +420,6 @@ export function RouteEditorDrawer({
                   <EyeOff className="h-3 w-3" /> 对用户隐藏
                 </span>
               )}
-              {allowUndiscovered && (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-violet-100 text-violet-700">
-                  隐藏补录型号
-                </span>
-              )}
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               编辑平台模型元数据、普通用户白名单可见性，以及套用数据库动态协议模板发布路由
@@ -438,6 +433,8 @@ export function RouteEditorDrawer({
             <X className="h-5 w-5" />
           </button>
         </div>
+
+        {catalogRefreshAlert && <div className="px-6 pt-3">{catalogRefreshAlert}</div>}
 
         {/* Body */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[310px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-y-auto">
@@ -511,7 +508,10 @@ export function RouteEditorDrawer({
           {/* Right Column: Model Metadata + Route Specification */}
           <div className="p-6 space-y-6 overflow-y-auto">
             {routeError && (
-              <div className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex items-start gap-2.5 text-xs text-rose-700">
+              <div
+                role="alert"
+                className="rounded-xl bg-rose-50 border border-rose-200 p-3.5 flex items-start gap-2.5 text-xs text-rose-700"
+              >
                 <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
                 <div>{routeError}</div>
               </div>
@@ -525,7 +525,7 @@ export function RouteEditorDrawer({
                     1. 平台模型主表属性与白名单可见性 (`mio_provider_catalog_models`)
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    修改模型名称、分类、描述、普通用户可见开关、隐藏型号补录开关及实际调用备注
+                    修改模型名称、分类、描述、普通用户可见性及实际调用备注
                   </p>
                 </div>
                 <button
@@ -544,7 +544,7 @@ export function RouteEditorDrawer({
                 </div>
               )}
 
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              <div>
                 <label className="flex items-start gap-3 rounded-lg border border-slate-200 p-3 cursor-pointer hover:bg-slate-50/70">
                   <input
                     type="checkbox"
@@ -562,24 +562,7 @@ export function RouteEditorDrawer({
                       向普通 C 端用户开放可见 (`userVisible`)
                     </div>
                     <p className="text-slate-500 mt-0.5">
-                      关闭后立即对普通用户隐藏并以 `409 MODEL_HIDDEN` 拦截调用
-                    </p>
-                  </div>
-                </label>
-
-                <label className="flex items-start gap-3 rounded-lg border border-slate-200 p-3 cursor-pointer hover:bg-slate-50/70">
-                  <input
-                    type="checkbox"
-                    checked={allowUndiscovered}
-                    onChange={(e) => setAllowUndiscovered(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded border-slate-300 text-indigo-600 focus:ring-indigo-500"
-                  />
-                  <div className="text-xs">
-                    <div className="font-medium text-slate-900">
-                      未列出隐藏型号补录 (`allowUndiscovered`)
-                    </div>
-                    <p className="text-slate-500 mt-0.5">
-                      开启后，即使上游 `/v1/models` 未列出此 ID，有效 Key 用户也可看见并调用
+                      上架前请先发布并启用该型号的路由。关闭后立即对普通用户隐藏并拦截调用。
                     </p>
                   </div>
                 </label>
