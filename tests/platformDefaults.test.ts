@@ -3,8 +3,9 @@ import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  CatalogRow,
+  getRowDefaultState,
   isPlatformDefaultCandidate,
-  PlatformDefaultActions,
   PlatformDefaultBadges,
   PlatformDefaultsCard,
 } from '../src/components/PlatformDefaultsCard';
@@ -417,77 +418,71 @@ describe('PlatformDefaultsCard', () => {
 });
 
 describe('platform defaults in catalog rows', () => {
-  function renderActions(item: AdminModelItem) {
-    return renderToStaticMarkup(
-      createElement(PlatformDefaultActions, {
-        item,
-        platformDefaults: [],
-        saving: false,
-        onChange: async () => true,
-      }),
-    );
-  }
+  it.each([
+    [393216, '393216'],
+    [Number.MAX_SAFE_INTEGER, '9007199254740991'],
+    [undefined, '未配置(默认1024)'],
+  ] as const)(
+    'shows the declared chat budget or identifies it as unconfigured (%s)',
+    (budget, text) => {
+      const item = makeModel('sample-chat', {
+        category: 'chat',
+        chatRouteMeta: enabledRoute,
+        chatRoute: {
+          capabilityMetadata: budget === undefined ? {} : { maxOutputTokens: budget },
+        },
+      });
+      const html = renderToStaticMarkup(
+        createElement(CatalogRow, {
+          item,
+          platformDefaults: [],
+          savingDefault: false,
+          visibilityPending: false,
+          selected: undefined,
+          selectionDisabled: false,
+          onSelect: vi.fn(),
+          onEdit: vi.fn(),
+          onDelete: vi.fn(),
+          onVisibility: vi.fn(),
+          onDefaultChange: async () => true,
+        }),
+      );
+      expect(html).toContain(` · maxTokens=${text} · `);
+      expect(html).not.toContain('maxTokens=1024');
+    },
+  );
 
-  it('shows a badge for the current usage and a shortcut for each other eligible usage', () => {
+  it('marks a current usage and offers only other eligible usages', () => {
     const item = makeModel('sample-video', {
       imageRouteMeta: enabledRoute,
       videoRouteMeta: enabledRoute,
     });
-    const props = { item, platformDefaults: [videoDefault] };
-    expect(renderToStaticMarkup(createElement(PlatformDefaultBadges, props))).toContain(
-      '平台默认 · 视频',
-    );
-
-    const actions = renderToStaticMarkup(
-      createElement(PlatformDefaultActions, {
-        ...props,
-        saving: false,
-        onChange: async () => true,
-      }),
-    );
-    expect(actions).toContain('设为默认 · 图片');
-    expect(actions).not.toContain('设为默认 · 视频');
-    expect(actions).not.toContain('设为默认 · 对话');
-
-    const pendingVideoActions = renderToStaticMarkup(
-      createElement(PlatformDefaultActions, {
-        item: { ...item, videoRouteMeta: { ...enabledRoute, runtimeAvailable: false } },
-        platformDefaults: [],
-        saving: false,
-        onChange: async () => true,
-      }),
-    );
-    expect(pendingVideoActions).toContain('设为默认 · 图片');
-    expect(pendingVideoActions).not.toContain('设为默认 · 视频');
-  });
-
-  it('shows the hidden reason once instead of listing every usage', () => {
-    const item = makeModel('sample-hidden', {
-      imageRouteMeta: { ...enabledRoute, runtimeAvailable: false },
-      videoRouteMeta: enabledRoute,
+    const platformDefaults = [videoDefault];
+    expect(
+      renderToStaticMarkup(createElement(PlatformDefaultBadges, { item, platformDefaults })),
+    ).toContain('平台默认 · 视频');
+    expect(getRowDefaultState(item, platformDefaults)).toEqual({
+      availableUsages: [{ usage: 'image', label: '图片' }],
+      implicitBlockers: [],
     });
-    const html = renderActions({ ...item, policy: { ...item.policy, userVisible: false } });
-    expect(html).toContain('不能设为平台默认：模型已隐藏，尚未上架');
-    expect(html.match(/模型已隐藏/g)).toHaveLength(1);
-    expect(html).not.toContain('默认不可用');
-    expect(html).not.toContain('设为默认 ·');
+    expect(getRowDefaultState(item, null).availableUsages).toEqual([]);
   });
 
-  it('shows distinct reasons for missing and disabled routes without listing unrelated usages', () => {
-    const missing = renderActions(makeModel('sample-missing', { category: 'image' }));
-    expect(missing).toContain('图片默认不可用：尚未配置路由');
-    expect(missing).not.toContain('对话默认不可用');
-    expect(missing).not.toContain('视频默认不可用');
-
-    const disabled = renderActions(
-      makeModel('sample-disabled', { videoRouteMeta: { ...enabledRoute, enabled: false } }),
-    );
-    expect(disabled).toContain('视频默认不可用：路由未启用');
-    const unrouted = renderActions(makeModel('sample-unclassified', { category: null }));
-    expect(unrouted).toContain('不能设为平台默认：没有适用的已启用路由');
+  it('leaves missing, disabled and hidden route states to the catalog columns', () => {
+    const missing = makeModel('sample-missing', { category: 'image' });
+    const disabled = makeModel('sample-disabled', {
+      videoRouteMeta: { ...enabledRoute, enabled: false, runtimeAvailable: false },
+    });
+    const hidden = makeModel('sample-hidden', {
+      imageRouteMeta: enabledRoute,
+      policy: { ...missing.policy, userVisible: false },
+    });
+    for (const item of [missing, disabled, hidden]) {
+      expect(getRowDefaultState(item, [])).toEqual({ availableUsages: [], implicitBlockers: [] });
+    }
   });
 
-  it('shows all actual runtime gaps while keeping qualifying cross-category usages available', () => {
+  it('exposes actual runtime gaps while keeping qualifying cross-category usages available', () => {
     const item = makeModel('sample-multi-usage', {
       category: null,
       chatRoute: { capabilityMetadata: { contextWindow: 0 } },
@@ -495,72 +490,59 @@ describe('platform defaults in catalog rows', () => {
       imageRoute: { paramSpec: { requiresAsync: false } },
       imageRouteMeta: { ...enabledRoute, runtimeAvailable: false },
       videoRouteMeta: { ...enabledRoute, runtimeAvailable: false },
+      audioRoutes: [audioRoute({ runtimeAvailable: false })],
     });
-    const blocked = renderActions(item);
-    expect(blocked).toContain('对话默认不可用：缺少 contextWindow');
-    expect(blocked).toContain('图片默认不可用：图片路由运行未就绪（含异步生图）');
-    expect(blocked).toContain('视频默认不可用：视频运行未就绪');
-    expect(blocked).not.toContain('设为默认 ·');
+    const blocked = getRowDefaultState(item, []);
+    expect(blocked.availableUsages).toEqual([]);
+    expect(blocked.implicitBlockers).toEqual([
+      expect.stringContaining('缺上下文'),
+      expect.stringContaining('图片路由运行未就绪'),
+      expect.stringContaining('视频运行未就绪'),
+      expect.stringContaining('配音路由运行未就绪'),
+    ]);
 
-    const imageReady = renderActions({ ...item, imageRouteMeta: { ...enabledRoute } });
-    expect(imageReady).toContain('设为默认 · 图片');
-    expect(imageReady).not.toContain('图片默认不可用');
-    expect(imageReady).not.toContain('设为默认 · 音乐');
-    expect(imageReady).not.toContain('设为默认 · 语音');
+    const imageReady = getRowDefaultState({ ...item, imageRouteMeta: enabledRoute }, []);
+    expect(imageReady.availableUsages).toEqual([{ usage: 'image', label: '图片' }]);
+    expect(imageReady.implicitBlockers).toEqual(
+      blocked.implicitBlockers.filter((blocker) => !blocker.includes('图片路由')),
+    );
   });
 
-  it('explains the voice requirement for clone-only, disabled and pending TTS rows', () => {
+  it('preserves the TTS requirement even when another audio operation is ready', () => {
     const voice = makeModel('sample-voice', { category: 'voice' });
-    for (const [routes, reason] of [
-      [[audioRoute({ operation: 'audio.clone' })], '尚未配置配音路由（audio.tts）'],
-      [[audioRoute({ enabled: false })], '配音路由未启用'],
-      [[audioRoute({ runtimeAvailable: false })], '配音路由运行未就绪'],
-    ] as const) {
-      const html = renderActions({ ...voice, audioRoutes: routes });
-      expect(html).toContain(`语音默认不可用：${reason}`);
-      expect(html).not.toContain('设为默认 · 语音');
-    }
-    expect(renderActions({ ...voice, audioRoutes: [audioRoute()] })).toContain('设为默认 · 语音');
+    expect(
+      getRowDefaultState({ ...voice, audioRoutes: [audioRoute({ operation: 'audio.clone' })] }, []),
+    ).toEqual({ availableUsages: [], implicitBlockers: ['未配置配音路由'] });
+    expect(
+      getRowDefaultState({ ...voice, audioRoutes: [audioRoute({ enabled: false })] }, []),
+    ).toEqual({ availableUsages: [], implicitBlockers: [] });
+    expect(
+      getRowDefaultState({ ...voice, audioRoutes: [audioRoute()] }, []).availableUsages,
+    ).toEqual([{ usage: 'voice', label: '语音' }]);
   });
 
-  it('offers the music preset on a hidden row and keeps runtime defaults restricted', () => {
-    const hiddenMusic = makeModel('sample-music', {
+  it('offers the music preset on hidden rows without opening runtime defaults', () => {
+    const music = makeModel('sample-music', {
       category: 'music',
       videoRouteMeta: enabledRoute,
     });
-    const item = { ...hiddenMusic, policy: { ...hiddenMusic.policy, userVisible: false } };
-    const actions = renderActions(item);
-    expect(actions).toContain('设为默认 · 音乐');
-    expect(actions).toContain('视频默认不可用：模型已隐藏，尚未上架');
-    expect(actions).not.toContain('设为默认 · 视频');
-    const unroutedMusic = renderActions({ ...item, videoRouteMeta: null });
-    expect(unroutedMusic).toContain('设为默认 · 音乐');
-    expect(unroutedMusic).not.toContain('默认不可用');
+    const item = { ...music, policy: { ...music.policy, userVisible: false } };
+    const eligible = { availableUsages: [{ usage: 'music', label: '音乐' }], implicitBlockers: [] };
+    expect(getRowDefaultState(item, [])).toEqual(eligible);
+    expect(getRowDefaultState({ ...item, videoRouteMeta: null }, [])).toEqual(eligible);
   });
 
   it.each([
     ['voice', '语音'],
     ['music', '音乐'],
-  ] as const)(
-    'marks the configured %s row with the corresponding platform default badge',
-    (usage, label) => {
-      const item = makeModel('sample-current', { category: usage, audioRoutes: [audioRoute()] });
-      const props = {
-        item,
-        platformDefaults: [{ ...videoDefault, usage, rawModelId: item.rawModelId }],
-      };
-      expect(renderToStaticMarkup(createElement(PlatformDefaultBadges, props))).toContain(
-        `平台默认 · ${label}`,
-      );
-      expect(
-        renderToStaticMarkup(
-          createElement(PlatformDefaultActions, {
-            ...props,
-            saving: false,
-            onChange: async () => true,
-          }),
-        ),
-      ).not.toContain(`设为默认 · ${label}`);
-    },
-  );
+  ] as const)('marks the configured %s row and omits its shortcut', (usage, label) => {
+    const item = makeModel('sample-current', { category: usage, audioRoutes: [audioRoute()] });
+    const platformDefaults = [{ ...videoDefault, usage, rawModelId: item.rawModelId }];
+    expect(
+      renderToStaticMarkup(createElement(PlatformDefaultBadges, { item, platformDefaults })),
+    ).toContain(`平台默认 · ${label}`);
+    expect(
+      getRowDefaultState(item, platformDefaults).availableUsages.map((entry) => entry.usage),
+    ).toEqual(usage === 'music' ? ['voice'] : []);
+  });
 });

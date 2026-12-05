@@ -15,7 +15,7 @@ import type { ReactNode } from 'react';
 import { adminApi, parseRouteJson } from '../api';
 import { PROVIDER_OPERATIONS } from '../types';
 import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
-import { CHAT_CONTEXT_WINDOW_SHORTCUTS } from './chatContextWindow';
+import { CHAT_CONTEXT_WINDOW_SHORTCUTS, readChatContextWindow } from './chatContextWindow';
 import { OPERATION_LABELS } from './providerOperations';
 
 interface RouteEditorDrawerProps {
@@ -30,6 +30,11 @@ interface RouteEditorDrawerProps {
 }
 
 type RouteDraft = ReturnType<typeof parseRouteJson>;
+
+const IMAGE_ASYNC_LIMITS = {
+  maxQueries: { min: 1, max: 200 },
+  maxAgeSeconds: { min: 1, max: 86400 },
+};
 
 interface EditorState {
   operation: ProviderOperation;
@@ -60,6 +65,25 @@ function preferredOperation(model: AdminModelItem): ProviderOperation {
 
 function supportsVisualEditor(operation: ProviderOperation): boolean {
   return operation === 'chat' || operation === 'image.generate';
+}
+
+function validateChatOutputBudget(route: RouteDraft): string | null {
+  if (route.operation !== 'chat') return null;
+  const metadata = route.capabilityMetadata as Record<string, unknown> | undefined;
+  const maxOutputTokens = metadata?.maxOutputTokens;
+  if (maxOutputTokens === undefined) return null;
+  if (
+    typeof maxOutputTokens !== 'number' ||
+    !Number.isSafeInteger(maxOutputTokens) ||
+    maxOutputTokens < 1
+  ) {
+    return '最大输出 Token 必须是正整数。';
+  }
+  const contextWindow = readChatContextWindow(route);
+  if (contextWindow !== null && maxOutputTokens > contextWindow) {
+    return `最大输出 Token 不能超过上下文窗口（${contextWindow}）。`;
+  }
+  return null;
 }
 
 function startingEditor(
@@ -128,7 +152,7 @@ export function RouteEditorDrawer({
     text: jsonText,
   } = editor;
   const routeDraft: RouteDraft = editor.route ?? { operation: activeOperation };
-  const [jsonParseError, setJsonParseError] = useState<string | null>(null);
+  const [jsonError, setJsonError] = useState<string | null>(null);
   const [customSizeInput, setCustomSizeInput] = useState('');
   const [customRatioInput, setCustomRatioInput] = useState('');
   const [customFormatInput, setCustomFormatInput] = useState('');
@@ -159,7 +183,7 @@ export function RouteEditorDrawer({
 
   const replaceEditor = (next: EditorState) => {
     setEditor(next);
-    setJsonParseError(null);
+    setJsonError(null);
     setPublishPreview(null);
   };
 
@@ -221,6 +245,8 @@ export function RouteEditorDrawer({
   const outputSpec = (routeDraft.outputSpec as Record<string, unknown> | undefined) ?? {};
   const capabilityMetadata =
     (routeDraft.capabilityMetadata as Record<string, unknown> | undefined) ?? {};
+  const chatContextWindow = readChatContextWindow(routeDraft);
+  const chatBudgetError = editorMode === 'visual' ? validateChatOutputBudget(routeDraft) : null;
 
   const updateParamSpec = (patch: Record<string, unknown>) => {
     syncDraft({ ...routeDraft, paramSpec: { ...paramSpec, ...patch } });
@@ -248,6 +274,24 @@ export function RouteEditorDrawer({
       maxQueries?: number;
       maxAgeSeconds?: number;
     } | null) ?? null;
+  const asyncSettings = {
+    maxQueries: asyncSpec?.maxQueries ?? 120,
+    maxAgeSeconds: asyncSpec?.maxAgeSeconds ?? 600,
+  };
+
+  const updateImageAsyncLimit = (field: keyof typeof IMAGE_ASYNC_LIMITS, raw: string) => {
+    if (raw === '') return;
+    const value = Number(raw);
+    const { min, max } = IMAGE_ASYNC_LIMITS[field];
+    if (!Number.isInteger(value) || value < min || value > max) return;
+    updateParamSpec({
+      async: {
+        operations: asyncSpec?.operations ?? ['generate'],
+        ...asyncSettings,
+        [field]: value,
+      },
+    });
+  };
 
   const handleSaveModelMetadata = async () => {
     setSavingModel(true);
@@ -304,9 +348,17 @@ export function RouteEditorDrawer({
     try {
       return parseRouteJson(jsonText);
     } catch (err) {
-      setJsonParseError(err instanceof Error ? err.message : 'JSON 语法错误');
+      setJsonError(`JSON 解析失败：${err instanceof Error ? err.message : 'JSON 语法错误'}`);
       return null;
     }
+  };
+
+  const readRouteForWrite = () => {
+    const route = editorMode === 'json' ? readEditorJson() : editor.route;
+    if (!route) return null;
+    const error = validateChatOutputBudget(route);
+    if (error && editorMode === 'json') setJsonError(error);
+    return error ? null : route;
   };
 
   const applyParsedRoute = (route: RouteDraft, mode: EditorState['mode']) => {
@@ -328,9 +380,9 @@ export function RouteEditorDrawer({
   const handleSaveAsTemplate = async () => {
     if (savingTpl) return;
     setRouteError(null);
-    const route = editorMode === 'json' ? readEditorJson() : editor.route;
+    const route = readRouteForWrite();
     if (!route) return;
-    setJsonParseError(null);
+    setJsonError(null);
     setSavingTpl(true);
     try {
       const routeTemplate = { ...route };
@@ -361,7 +413,7 @@ export function RouteEditorDrawer({
 
   const preparePublish = () => {
     setRouteError(null);
-    const route = editorMode === 'json' ? readEditorJson() : editor.route;
+    const route = readRouteForWrite();
     if (!route) return;
     if (editorMode === 'json') applyParsedRoute(route, 'json');
     setPublishPreview({ ...route, rawModelId: targetModelId });
@@ -727,9 +779,9 @@ export function RouteEditorDrawer({
                     onChange={(e) => replaceEditor({ ...editor, text: e.target.value })}
                     className="w-full font-mono text-xs p-3.5 rounded-xl bg-slate-950 text-slate-100 border border-slate-800 focus:border-indigo-500 outline-none"
                   />
-                  {jsonParseError && (
+                  {jsonError && (
                     <p role="alert" className="text-xs text-rose-600">
-                      JSON 解析失败：{jsonParseError}
+                      {jsonError}
                     </p>
                   )}
                 </div>
@@ -896,11 +948,10 @@ export function RouteEditorDrawer({
                               updateParamSpec({
                                 requiresAsync: checked,
                                 async: checked
-                                  ? (asyncSpec ?? {
-                                      operations: supportedOps,
-                                      maxQueries: 8,
-                                      maxAgeSeconds: 600,
-                                    })
+                                  ? {
+                                      operations: asyncSpec?.operations ?? supportedOps,
+                                      ...asyncSettings,
+                                    }
                                   : null,
                               });
                             }}
@@ -935,45 +986,37 @@ export function RouteEditorDrawer({
                       {asyncSpec && (
                         <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 border border-slate-200 p-3">
                           <div>
-                            <label className="block font-medium text-slate-700 mb-1">
+                            <label
+                              htmlFor="route-image-max-queries"
+                              className="block font-medium text-slate-700 mb-1"
+                            >
                               最大轮询次数 (`async.maxQueries`)
                             </label>
                             <input
+                              id="route-image-max-queries"
                               type="number"
-                              min={1}
-                              max={120}
-                              value={Number(asyncSpec.maxQueries ?? 8)}
-                              onChange={(e) =>
-                                updateParamSpec({
-                                  async: {
-                                    operations: asyncSpec.operations ?? ['generate'],
-                                    maxQueries: Number(e.target.value),
-                                    maxAgeSeconds: asyncSpec.maxAgeSeconds ?? 600,
-                                  },
-                                })
-                              }
-                              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                              {...IMAGE_ASYNC_LIMITS.maxQueries}
+                              value={asyncSettings.maxQueries}
+                              onChange={(e) => updateImageAsyncLimit('maxQueries', e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
                             />
                           </div>
                           <div>
-                            <label className="block font-medium text-slate-700 mb-1">
+                            <label
+                              htmlFor="route-image-max-age-seconds"
+                              className="block font-medium text-slate-700 mb-1"
+                            >
                               最长异步等待秒数 (`async.maxAgeSeconds`)
                             </label>
                             <input
+                              id="route-image-max-age-seconds"
                               type="number"
-                              min={10}
-                              max={86400}
-                              value={Number(asyncSpec.maxAgeSeconds ?? 600)}
+                              {...IMAGE_ASYNC_LIMITS.maxAgeSeconds}
+                              value={asyncSettings.maxAgeSeconds}
                               onChange={(e) =>
-                                updateParamSpec({
-                                  async: {
-                                    operations: asyncSpec.operations ?? ['generate'],
-                                    maxQueries: asyncSpec.maxQueries ?? 8,
-                                    maxAgeSeconds: Number(e.target.value),
-                                  },
-                                })
+                                updateImageAsyncLimit('maxAgeSeconds', e.target.value)
                               }
-                              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
                             />
                           </div>
                         </div>
@@ -1178,25 +1221,45 @@ export function RouteEditorDrawer({
                     <div className="space-y-3 pt-3 border-t border-slate-100">
                       <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                         <div>
-                          <label className="block font-medium text-slate-700 mb-1">
-                            最大输出 Token (`1..65536`)
+                          <label
+                            htmlFor="route-chat-max-output-tokens"
+                            className="block font-medium text-slate-700 mb-1"
+                          >
+                            最大输出 Token
                           </label>
                           <input
+                            id="route-chat-max-output-tokens"
                             type="number"
                             min={1}
-                            max={65536}
-                            value={Number(capabilityMetadata.maxOutputTokens ?? 4096)}
-                            onChange={(e) =>
-                              syncDraft({
-                                ...routeDraft,
-                                capabilityMetadata: {
-                                  ...capabilityMetadata,
-                                  maxOutputTokens: Number(e.target.value),
-                                },
-                              })
-                            }
-                            className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+                            max={chatContextWindow ?? undefined}
+                            value={String(capabilityMetadata.maxOutputTokens ?? '')}
+                            placeholder="如 65536 / 393216"
+                            aria-invalid={chatBudgetError ? true : undefined}
+                            aria-describedby="route-chat-max-output-tokens-hint"
+                            onChange={(e) => {
+                              const next = { ...capabilityMetadata };
+                              const value = e.target.value;
+                              if (value === '') {
+                                delete next.maxOutputTokens;
+                              } else {
+                                const tokens = Number(value);
+                                if (!Number.isFinite(tokens)) return;
+                                next.maxOutputTokens = tokens;
+                              }
+                              syncDraft({ ...routeDraft, capabilityMetadata: next });
+                            }}
+                            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 tabular-nums"
                           />
+                          <p
+                            id="route-chat-max-output-tokens-hint"
+                            role={chatBudgetError ? 'alert' : undefined}
+                            className={`mt-1 min-h-8 text-[10px] leading-4 ${chatBudgetError ? 'text-rose-600' : 'text-slate-500'}`}
+                          >
+                            {chatBudgetError ??
+                              (capabilityMetadata.maxOutputTokens === undefined
+                                ? '可留空。填写时请以模型实际规格为准。'
+                                : null)}
+                          </p>
                         </div>
                         <div>
                           <label className="block font-medium text-slate-700 mb-1">

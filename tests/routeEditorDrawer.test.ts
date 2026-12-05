@@ -162,6 +162,21 @@ function jsonField(tree: ReactNode) {
   );
 }
 
+function numberInput(tree: ReactNode, name: string) {
+  const label = element(
+    tree,
+    (node) => node.type === 'label' && textContent(node.props.children).trim() === name,
+  );
+  expect(typeof label.props.htmlFor).toBe('string');
+  return element(
+    tree,
+    (node) =>
+      node.type === 'input' &&
+      node.props.type === 'number' &&
+      node.props.id === label.props.htmlFor,
+  );
+}
+
 function entersVisualMode(tree: ReactNode) {
   return allElements(tree).some(
     (node) => node.type === 'button' && textContent(node.props.children).trim() === '表单',
@@ -347,6 +362,163 @@ describe('model route drawer', () => {
     ]);
     expect(ui.requests()).toEqual([]);
   });
+
+  it('keeps a legacy chat budget blank and optional when publishing', async () => {
+    const ui = drawer({ ...model, category: 'chat' });
+    const budget = numberInput(ui.view(), '最大输出 Token');
+    expect(budget.props).toMatchObject({ min: 1, value: '', placeholder: '如 65536 / 393216' });
+    expect(budget.props.max).toBeUndefined();
+    expect(textContent(ui.view())).toContain('填写时请以模型实际规格为准');
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+    await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
+    expect(ui.requests()).toEqual([
+      { path: '/api/v1/admin/routes', method: 'POST', body: { route: model.chatRoute } },
+    ]);
+  });
+
+  it('deletes only the chat output budget when the input is cleared', async () => {
+    const metadata = { contextWindow: 1_048_576, inputModalities: ['text', 'image'] };
+    const chatRoute = {
+      ...declaration('chat'),
+      capabilityMetadata: { ...metadata, maxOutputTokens: 393216 },
+    };
+    const ui = drawer({ ...model, category: 'chat', chatRoute });
+    const budget = () => numberInput(ui.view(), '最大输出 Token');
+    expect(budget().props.value).toBe('393216');
+    expect(textContent(ui.view())).not.toContain('填写时请以模型实际规格为准');
+    fire(budget(), 'onChange', { target: { value: '' } });
+    expect(budget().props.value).toBe('');
+    expect(textContent(ui.view())).toContain('填写时请以模型实际规格为准');
+    const route = { ...chatRoute, capabilityMetadata: metadata };
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(JSON.parse(snapshots(ui.view())[1]!)).toEqual(route);
+    fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+    await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
+    expect(ui.requests()).toEqual([
+      { path: '/api/v1/admin/routes', method: 'POST', body: { route } },
+    ]);
+  });
+
+  it('explains an output budget over the chat window by the field and preserves it for editing', () => {
+    const chatRoute = {
+      ...declaration('chat'),
+      capabilityMetadata: { contextWindow: 128000 },
+    };
+    const ui = drawer({ ...model, category: 'chat', chatRoute });
+    const budget = () => numberInput(ui.view(), '最大输出 Token');
+    expect(budget().props.max).toBe(128000);
+    fire(budget(), 'onChange', { target: { value: '393216' } });
+    const hintId = budget().props['aria-describedby'];
+    expect(hintId).toEqual(expect.any(String));
+    const hint = () => element(ui.view(), (node) => node.props.id === hintId);
+    expect(budget().props['aria-invalid']).toBe(true);
+    expect(textContent(hint().props.children)).toContain('不能超过上下文窗口（128000）');
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(snapshots(ui.view())).toEqual([]);
+    expect(ui.requests()).toEqual([]);
+    fire(button(ui.view(), '1M'), 'onClick');
+    expect(budget().props).toMatchObject({ value: '393216', max: 1_048_576 });
+    expect(budget().props['aria-invalid']).toBeUndefined();
+    expect(textContent(hint().props.children)).toBe('');
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(JSON.parse(snapshots(ui.view())[1]!)).toEqual({
+      ...chatRoute,
+      capabilityMetadata: { contextWindow: 1_048_576, maxOutputTokens: 393216 },
+    });
+  });
+
+  it('checks the operation in the current JSON declaration for chat budget errors', () => {
+    const ui = drawer();
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    const chatJson = JSON.stringify({
+      ...declaration('chat'),
+      capabilityMetadata: { contextWindow: 128000, maxOutputTokens: 393216 },
+    });
+    fire(jsonField(ui.view()), 'onChange', { target: { value: chatJson } });
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(jsonField(ui.view()).props.value).toBe(chatJson);
+    expect(
+      textContent(element(ui.view(), (node) => node.props.role === 'alert').props.children),
+    ).toContain('不能超过上下文窗口（128000）');
+    expect(snapshots(ui.view())).toEqual([]);
+    expect(ui.requests()).toEqual([]);
+    const video = declaration('video.generate');
+    fire(jsonField(ui.view()), 'onChange', { target: { value: JSON.stringify(video) } });
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(textContent(ui.view())).not.toContain('不能超过上下文窗口');
+    expect(JSON.parse(snapshots(ui.view())[1]!)).toEqual(video);
+  });
+
+  it.each([false, true])(
+    'publishes the image polling boundaries with default polling count 120 (has async spec: %s)',
+    async (hasAsyncSpec) => {
+      const imageRoute = declaration('image.generate');
+      const paramSpec = { ...imageRoute.paramSpec, supportedOperations: ['generate', 'edit'] };
+      const ui = drawer({
+        ...model,
+        imageRoute: {
+          ...imageRoute,
+          paramSpec: {
+            ...paramSpec,
+            ...(hasAsyncSpec && { requiresAsync: true, async: {} }),
+          },
+        },
+      });
+      if (!hasAsyncSpec) {
+        const label = element(
+          ui.view(),
+          (node) =>
+            node.type === 'label' && textContent(node.props.children).includes('requiresAsync'),
+        );
+        fire(
+          element(label, (node) => node.type === 'input'),
+          'onChange',
+          {
+            target: { checked: true },
+          },
+        );
+      }
+      const queries = () => numberInput(ui.view(), '最大轮询次数 (`async.maxQueries`)');
+      const age = () => numberInput(ui.view(), '最长异步等待秒数 (`async.maxAgeSeconds`)');
+      expect(queries().props).toMatchObject({ min: 1, max: 200, value: 120 });
+      expect(age().props).toMatchObject({ min: 1, max: 86400, value: 600 });
+      fire(age(), 'onChange', { target: { value: '1' } });
+      expect(queries().props.value).toBe(120);
+      fire(queries(), 'onChange', { target: { value: '200' } });
+      for (const value of ['201', '0', '1.5', '']) {
+        fire(queries(), 'onChange', { target: { value } });
+      }
+      for (const value of ['86401', '0', '1.5', '']) {
+        fire(age(), 'onChange', { target: { value } });
+      }
+      expect(queries().props.value).toBe(200);
+      expect(age().props.value).toBe(1);
+      fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+      fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+      await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
+      expect(ui.requests()).toEqual([
+        {
+          path: '/api/v1/admin/routes',
+          method: 'POST',
+          body: {
+            route: {
+              ...imageRoute,
+              paramSpec: {
+                ...paramSpec,
+                requiresAsync: true,
+                async: {
+                  operations: hasAsyncSpec ? ['generate'] : paramSpec.supportedOperations,
+                  maxQueries: 200,
+                  maxAgeSeconds: 1,
+                },
+              },
+            },
+          },
+        },
+      ]);
+    },
+  );
 
   it.each(['image.generate', 'audio.clone'] as const)(
     'saves the edited %s as a template and sends image hints only for image routes',

@@ -1,42 +1,82 @@
+import { Ellipsis, Eye, EyeOff } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import type { CSSProperties, KeyboardEvent } from 'react';
 import { CODE_LABELS } from '../api';
-import type { AdminModelItem, AdminPlatformDefaultItem, PlatformDefaultUsage } from '../types';
-import { readChatContextWindow } from './chatContextWindow';
+import type {
+  AdminModelItem,
+  AdminPlatformDefaultItem,
+  Category,
+  PlatformDefaultUsage,
+  RouteMeta,
+} from '../types';
+import {
+  formatContextWindowTokens,
+  isChatRouteMissingContextWindow,
+  readChatContextWindow,
+} from './chatContextWindow';
+import { OPERATION_LABELS } from './providerOperations';
+
+export const MODEL_CATEGORY_LABELS: Record<Category, string> = {
+  chat: '对话',
+  image: '图片',
+  video: '视频',
+  voice: '语音',
+  music: '音乐',
+};
 
 const PLATFORM_DEFAULT_USAGES: readonly {
   usage: PlatformDefaultUsage;
   label: string;
   description?: string;
 }[] = [
-  { usage: 'chat', label: '对话' },
-  { usage: 'image', label: '图片' },
-  { usage: 'video', label: '视频' },
-  { usage: 'voice', label: '语音', description: '用于文字转语音（配音）' },
-  { usage: 'music', label: '音乐', description: '仅管理端记录，不触发生成' },
+  { usage: 'chat', label: MODEL_CATEGORY_LABELS.chat },
+  { usage: 'image', label: MODEL_CATEGORY_LABELS.image },
+  { usage: 'video', label: MODEL_CATEGORY_LABELS.video },
+  { usage: 'voice', label: MODEL_CATEGORY_LABELS.voice, description: '用于文字转语音（配音）' },
+  { usage: 'music', label: MODEL_CATEGORY_LABELS.music, description: '仅管理端记录，不触发生成' },
 ];
 
 const HIDDEN_MODEL_REASON = '模型已隐藏，尚未上架';
+
+function implicitDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsage): string | null {
+  switch (usage) {
+    case 'chat':
+      return isChatRouteMissingContextWindow(item) ||
+        (item.chatRouteMeta?.enabled && readChatContextWindow(item.chatRoute) === null)
+        ? '缺上下文'
+        : null;
+    case 'image':
+      return item.imageRouteMeta?.enabled && item.imageRouteMeta.runtimeAvailable === false
+        ? '图片路由运行未就绪（含异步生图）'
+        : null;
+    case 'video':
+      return item.videoRouteMeta?.enabled && item.videoRouteMeta.runtimeAvailable === false
+        ? '视频运行未就绪'
+        : null;
+    case 'voice': {
+      const tts = item.audioRoutes.find(({ operation }) => operation === 'audio.tts');
+      if (!tts) {
+        return item.audioRoutes.length > 0 ? '未配置配音路由' : null;
+      }
+      return tts.enabled && tts.runtimeAvailable !== true ? '配音路由运行未就绪' : null;
+    }
+    case 'music':
+      return null;
+  }
+}
 
 function platformDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsage): string | null {
   if (usage === 'music') return item.category === 'music' ? null : '仅适用于音乐分类模型';
   if (!item.policy.userVisible) return HIDDEN_MODEL_REASON;
   if (usage === 'voice') {
     const tts = item.audioRoutes.find(({ operation }) => operation === 'audio.tts');
-    if (!tts) return '尚未配置配音路由（audio.tts）';
+    if (!tts) return '未配置配音路由';
     if (!tts.enabled) return '配音路由未启用';
-    return tts.runtimeAvailable === true ? null : '配音路由运行未就绪';
+  } else {
+    const route = item[`${usage}RouteMeta`];
+    if (route?.enabled !== true) return route ? '路由未启用' : '尚未配置路由';
   }
-  const route = item[`${usage}RouteMeta`];
-  if (route?.enabled !== true) return route ? '路由未启用' : '尚未配置路由';
-  if (usage === 'chat' && readChatContextWindow(item.chatRoute) === null) {
-    return '缺少 contextWindow';
-  }
-  if (usage === 'image' && item.imageRouteMeta?.runtimeAvailable === false) {
-    return '图片路由运行未就绪（含异步生图）';
-  }
-  if (usage === 'video' && item.videoRouteMeta?.runtimeAvailable === false) {
-    return '视频运行未就绪';
-  }
-  return null;
+  return implicitDefaultBlocker(item, usage);
 }
 
 export function isPlatformDefaultCandidate(item: AdminModelItem, usage: PlatformDefaultUsage) {
@@ -65,62 +105,28 @@ export function PlatformDefaultBadges({ item, platformDefaults }: PlatformDefaul
   ));
 }
 
-export function PlatformDefaultActions({
-  item,
-  platformDefaults,
-  saving,
-  onChange,
-}: PlatformDefaultRowProps & { saving: boolean; onChange: ChangeDefault }) {
-  const usageStates = PLATFORM_DEFAULT_USAGES.filter(({ usage }) => {
-    if (item.category === usage) return true;
-    if (usage === 'music') return false;
-    if (usage === 'voice') return item.audioRoutes.length > 0;
-    return item[`${usage}RouteMeta`] !== null;
-  }).map(({ usage, label }) => ({ usage, label, blocker: platformDefaultBlocker(item, usage) }));
-  const availableUsages = usageStates.filter(
-    ({ usage, blocker }) =>
-      blocker === null &&
-      platformDefaults &&
+export function getRowDefaultState(
+  item: AdminModelItem,
+  platformDefaults: AdminPlatformDefaultItem[] | null,
+) {
+  const availableUsages = PLATFORM_DEFAULT_USAGES.filter(
+    ({ usage }) =>
+      platformDefaults !== null &&
+      isPlatformDefaultCandidate(item, usage) &&
       !platformDefaults.some(
         (entry) => entry.usage === usage && entry.rawModelId === item.rawModelId,
       ),
-  );
-  const modelBlocker =
-    !item.policy.userVisible && item.category !== 'music'
-      ? HIDDEN_MODEL_REASON
-      : usageStates.length === 0
-        ? '没有适用的已启用路由'
-        : null;
-  const blockedUsages = modelBlocker ? [] : usageStates.filter(({ blocker }) => blocker !== null);
-  if (availableUsages.length === 0 && !modelBlocker && blockedUsages.length === 0) return null;
-
-  return (
-    <div className="mt-1.5 space-y-1.5">
-      {availableUsages.length > 0 && (
-        <div className="flex flex-wrap justify-end gap-1.5">
-          {availableUsages.map(({ usage, label }) => (
-            <button
-              key={usage}
-              type="button"
-              disabled={saving}
-              onClick={() => void onChange(usage, item.rawModelId)}
-              className="rounded-lg border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-medium whitespace-nowrap text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 enabled:cursor-pointer"
-            >
-              设为默认 · {label}
-            </button>
-          ))}
-        </div>
-      )}
-      {modelBlocker && (
-        <p className="text-[11px] text-slate-600">不能设为平台默认：{modelBlocker}</p>
-      )}
-      {blockedUsages.map(({ usage, label, blocker }) => (
-        <p key={usage} className="text-[11px] text-slate-600">
-          {label}默认不可用：{blocker}
-        </p>
-      ))}
-    </div>
-  );
+  ).map(({ usage, label }) => ({ usage, label }));
+  const implicitBlockers = PLATFORM_DEFAULT_USAGES.flatMap(({ usage }) => {
+    const message = implicitDefaultBlocker(item, usage);
+    return message ? [message] : [];
+  });
+  for (const { operation, enabled, runtimeAvailable } of item.audioRoutes) {
+    if (operation !== 'audio.tts' && enabled && runtimeAvailable === false) {
+      implicitBlockers.push(OPERATION_LABELS[operation] + '路由运行未就绪');
+    }
+  }
+  return { availableUsages, implicitBlockers };
 }
 
 interface PlatformDefaultsCardProps {
@@ -272,5 +278,433 @@ export function PlatformDefaultsCard({
         )
       )}
     </section>
+  );
+}
+
+interface RouteSummary {
+  label: string;
+  compact?: string;
+  details: string;
+  meta: Pick<RouteMeta, 'enabled' | 'declarationVersion'>;
+}
+
+function imageDetails(route: AdminModelItem['imageRoute']) {
+  const params = route?.paramSpec as Record<string, unknown> | undefined;
+  const output = route?.outputSpec as Record<string, unknown> | undefined;
+  const compact = params?.requiresAsync ? '异步' : '同步';
+  const size =
+    Array.isArray(params?.allowedSizes) && params.allowedSizes.length
+      ? `尺寸 ${params.allowedSizes.join('/')}`
+      : null;
+  const ratio =
+    Array.isArray(params?.allowedAspectRatios) && params.allowedAspectRatios.length
+      ? `比例 ${params.allowedAspectRatios.join('/')}`
+      : null;
+  const format = output?.fixedOutputFormat
+    ? `固定 ${String(output.fixedOutputFormat).toUpperCase()}`
+    : Array.isArray(params?.allowedOutputFormats) && params.allowedOutputFormats.length
+      ? `格式 ${params.allowedOutputFormats.join('/')}`
+      : null;
+  return {
+    compact: route ? compact : undefined,
+    details: route
+      ? [
+          compact,
+          size,
+          ratio,
+          `输出 n≤${Number(params?.maxN ?? 1)}`,
+          `参考图≤${Number(params?.maxReferenceImages ?? 0)}张`,
+          format,
+        ]
+          .filter(Boolean)
+          .join(' · ')
+      : '',
+  };
+}
+
+function routeSummaries(item: AdminModelItem): RouteSummary[] {
+  const summaries: RouteSummary[] = [];
+  if (item.chatRouteMeta) {
+    const context = readChatContextWindow(item.chatRoute);
+    const capability = item.chatRoute?.capabilityMetadata as Record<string, unknown> | undefined;
+    const tokenBudget = capability?.maxOutputTokens ?? '未配置(默认1024)';
+    const input = Array.isArray(capability?.inputModalities)
+      ? capability.inputModalities.join('+')
+      : 'text';
+    const compact = context ? formatContextWindowTokens(context) : undefined;
+    summaries.push({
+      label: '对话',
+      compact,
+      meta: item.chatRouteMeta,
+      details: [
+        item.chatRouteMeta.driver,
+        `maxTokens=${String(tokenBudget)}`,
+        compact && `ctx=${compact}`,
+        `输入=${input}`,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    });
+  }
+  if (item.imageRouteMeta)
+    summaries.push({ label: '生图', meta: item.imageRouteMeta, ...imageDetails(item.imageRoute) });
+  if (item.videoRouteMeta) {
+    const params = item.videoRoute?.paramSpec as
+      { supportedModes?: unknown; parameters?: { resolutions?: unknown } } | undefined;
+    const modes = Array.isArray(params?.supportedModes) ? params.supportedModes.join('/') : '';
+    const resolutions = params?.parameters?.resolutions;
+    summaries.push({
+      label: '视频',
+      compact:
+        Array.isArray(resolutions) && resolutions.length ? String(resolutions.at(-1)) : undefined,
+      meta: item.videoRouteMeta,
+      details: [
+        item.videoRouteMeta.driver,
+        modes && `模式 ${modes}`,
+        Array.isArray(resolutions) && resolutions.length && `分辨率 ${resolutions.join('/')}`,
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    });
+  }
+  for (const audio of item.audioRoutes) {
+    summaries.push({
+      label:
+        audio.operation === 'audio.tts' && audio.enabled
+          ? '配音 TTS'
+          : OPERATION_LABELS[audio.operation],
+      meta: audio,
+      details: `${String(audio.route.driver)} · ${String(audio.route.submitPath)} · ${audio.verifiedUserCount} 账号实测`,
+    });
+  }
+  return summaries;
+}
+
+function missingRouteLabel(item: AdminModelItem, hasRoutes: boolean) {
+  const { category } = item;
+  if (category === 'music') return '音乐生成未接入';
+  if (!hasRoutes) return '未配路由';
+  if (!category) return null;
+  const configured =
+    category === 'voice' ? item.audioRoutes.length > 0 : Boolean(item[`${category}RouteMeta`]);
+  return configured ? null : `未配置${MODEL_CATEGORY_LABELS[category]}路由`;
+}
+
+function RouteCapabilitySummary({
+  item,
+  implicitBlockers,
+}: {
+  item: AdminModelItem;
+  implicitBlockers: string[];
+}) {
+  const routes = routeSummaries(item);
+  const missingRoute = missingRouteLabel(item, routes.length > 0);
+  return (
+    <>
+      {missingRoute && <p className="font-medium text-amber-800">{missingRoute}</p>}
+      {routes.map(({ label, compact, meta, details }) => {
+        const text = meta.enabled
+          ? [label, compact].filter(Boolean).join(' · ')
+          : `${label} · 路由已停用`;
+        return (
+          <p
+            key={label}
+            title={[
+              `${label} v${meta.declarationVersion}`,
+              meta.enabled ? '已启用' : '已停用',
+              details,
+            ]
+              .filter(Boolean)
+              .join(' · ')}
+            className={`truncate ${meta.enabled ? 'text-slate-700' : 'font-medium text-amber-800'}`}
+          >
+            {text}
+          </p>
+        );
+      })}
+      {implicitBlockers.map((blocker) => (
+        <p
+          key={blocker}
+          title={
+            blocker === '缺上下文' ? '普通对话可用，漫剧分块与自动压缩需配置上下文窗口' : blocker
+          }
+          className="truncate font-medium text-amber-800"
+        >
+          {blocker}
+        </p>
+      ))}
+      {item.policy.callNotes && (
+        <p title={item.policy.callNotes} className="truncate text-slate-500">
+          调用备注 {item.policy.callNotes}
+        </p>
+      )}
+    </>
+  );
+}
+const checkboxClass = 'size-4 accent-indigo-600 focus-visible:outline-indigo-500';
+const buttonLayout =
+  'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap focus-visible:outline-indigo-500 disabled:cursor-default disabled:opacity-50';
+const buttonClass = buttonLayout + ' border-slate-300 bg-white text-slate-700 hover:bg-slate-50';
+
+interface MenuItem {
+  label: string;
+  onSelect: () => void;
+  disabled?: boolean;
+  danger?: boolean;
+}
+
+export function CatalogMenu({ label, items }: { label: string; items: MenuItem[] }) {
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<CSSProperties | null>(null);
+
+  function toggle() {
+    const rect = trigger.current?.getBoundingClientRect();
+    if (position) setPosition(null);
+    else if (rect) {
+      const above =
+        window.innerHeight - rect.bottom < items.length * 34 + 12 &&
+        rect.top > window.innerHeight - rect.bottom;
+      setPosition({
+        right: Math.max(8, window.innerWidth - rect.right),
+        ...(above ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
+      });
+    } else setPosition({});
+  }
+
+  useEffect(() => {
+    if (!position || !menu.current || !trigger.current) return;
+    const root = trigger.current.parentElement;
+    menu.current.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
+    function closeOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !root?.contains(event.target)) setPosition(null);
+    }
+    function closeOnResize() {
+      setPosition(null);
+    }
+    document.addEventListener('pointerdown', closeOutside);
+    window.addEventListener('resize', closeOnResize);
+    window.addEventListener('scroll', closeOnResize, true);
+    return () => {
+      document.removeEventListener('pointerdown', closeOutside);
+      window.removeEventListener('resize', closeOnResize);
+      window.removeEventListener('scroll', closeOnResize, true);
+    };
+  }, [position]);
+
+  function closeAndRestoreFocus() {
+    setPosition(null);
+    trigger.current?.focus({ preventScroll: true });
+  }
+
+  function handleMenuKey(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === 'Tab') {
+      closeAndRestoreFocus();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      closeAndRestoreFocus();
+      return;
+    }
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    const options = Array.from(
+      event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'),
+    );
+    const current = options.indexOf(document.activeElement as HTMLButtonElement);
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? options.length - 1
+          : current + (event.key === 'ArrowDown' ? 1 : -1);
+    event.preventDefault();
+    options[(next + options.length) % options.length]?.focus();
+  }
+
+  return (
+    <div className="inline-flex">
+      <button
+        ref={trigger}
+        type="button"
+        aria-label={label}
+        aria-haspopup="menu"
+        aria-expanded={position !== null}
+        title={label}
+        onClick={toggle}
+        className={buttonClass + ' px-2'}
+      >
+        <Ellipsis aria-hidden="true" className="size-4" />
+      </button>
+      {position && (
+        <div
+          ref={menu}
+          role="menu"
+          aria-label={label}
+          onKeyDown={handleMenuKey}
+          style={position}
+          className="fixed z-30 w-max min-w-36 rounded-md border border-slate-200 bg-white p-1 text-left"
+        >
+          {items.map(({ label: itemLabel, disabled, danger, onSelect }) => (
+            <button
+              key={itemLabel}
+              type="button"
+              role="menuitem"
+              tabIndex={-1}
+              disabled={disabled}
+              onClick={() => {
+                closeAndRestoreFocus();
+                onSelect();
+              }}
+              className={`block w-full rounded px-2.5 py-1.5 text-left text-xs whitespace-nowrap focus-visible:outline-indigo-500 enabled:cursor-pointer disabled:opacity-50 ${danger ? 'text-rose-700 hover:bg-rose-50' : 'text-slate-700 hover:bg-slate-50'}`}
+            >
+              {itemLabel}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+interface CatalogRowProps {
+  item: AdminModelItem;
+  platformDefaults: AdminPlatformDefaultItem[] | null;
+  savingDefault: boolean;
+  visibilityPending: boolean;
+  selected: boolean | undefined;
+  selectionDisabled: boolean;
+  onSelect: (checked: boolean) => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onVisibility: () => void;
+  onDefaultChange: (usage: PlatformDefaultUsage, rawModelId: string | null) => Promise<boolean>;
+}
+
+export function CatalogRow({
+  item,
+  platformDefaults,
+  savingDefault,
+  visibilityPending,
+  selected,
+  selectionDisabled,
+  onSelect,
+  onEdit,
+  onDelete,
+  onVisibility,
+  onDefaultChange,
+}: CatalogRowProps) {
+  const { rawModelId, benchmarkMetadata, policy } = item;
+  const description =
+    item.description ??
+    (typeof benchmarkMetadata?.description === 'string' ? benchmarkMetadata.description : '');
+  const vendorText =
+    item.vendorLabel ??
+    (typeof benchmarkMetadata?.owned_by === 'string' ? benchmarkMetadata.owned_by : '');
+  const modelDetails = [
+    item.displayLabel,
+    item.category ? MODEL_CATEGORY_LABELS[item.category] : '未分类',
+    vendorText,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+  const { availableUsages, implicitBlockers } = getRowDefaultState(item, platformDefaults);
+  const hasRoute = Boolean(
+    item.chatRouteMeta || item.imageRouteMeta || item.videoRouteMeta || item.audioRoutes.length,
+  );
+  const verified =
+    item.userVerifiedChatCount +
+    item.userVerifiedImageCount +
+    item.userVerifiedVideoCount +
+    item.audioRoutes.reduce((count, route) => count + route.verifiedUserCount, 0);
+  const cell = 'px-3 py-2.5 align-top';
+  return (
+    <tr className="hover:bg-slate-50">
+      {selected !== undefined && (
+        <td className="py-3 pl-3 align-top">
+          {item.chatRoute && (
+            <input
+              type="checkbox"
+              aria-label={`选择 ${rawModelId}`}
+              checked={selected}
+              disabled={selectionDisabled}
+              onChange={(event) => onSelect(event.target.checked)}
+              className={checkboxClass}
+            />
+          )}
+        </td>
+      )}
+      <td className={cell}>
+        <div className="flex flex-wrap items-center gap-1.5">
+          <span
+            title={rawModelId}
+            className="max-w-full min-w-0 truncate font-mono font-semibold text-slate-900"
+          >
+            {rawModelId}
+          </span>
+          <PlatformDefaultBadges item={item} platformDefaults={platformDefaults} />
+        </div>
+        <p title={modelDetails} className="mt-0.5 truncate text-slate-600">
+          {modelDetails}
+        </p>
+        {description && (
+          <p title={description} className="mt-0.5 truncate text-slate-500">
+            {description}
+          </p>
+        )}
+      </td>
+      <td className={cell + ' space-y-0.5'}>
+        <RouteCapabilitySummary item={item} implicitBlockers={implicitBlockers} />
+      </td>
+      <td className={cell}>
+        <button
+          type="button"
+          aria-label={`切换 ${rawModelId} 可见性`}
+          aria-pressed={policy.userVisible}
+          disabled={visibilityPending}
+          onClick={onVisibility}
+          className={`inline-flex cursor-pointer items-center gap-1 rounded px-1 py-1 font-medium whitespace-nowrap hover:bg-slate-200/70 focus-visible:outline-indigo-500 disabled:cursor-default disabled:opacity-50 ${policy.userVisible ? 'text-slate-700' : 'text-slate-500'}`}
+        >
+          {policy.userVisible ? (
+            <Eye aria-hidden="true" className="size-3.5" />
+          ) : (
+            <EyeOff aria-hidden="true" className="size-3.5" />
+          )}
+          {policy.userVisible ? '可见' : '已隐藏'}
+        </button>
+        {(item.userDiscoveredCount > 0 || verified > 0) && (
+          <p className="text-[11px] text-slate-500 tabular-nums">
+            {item.userDiscoveredCount} 发现 · {verified} 实测
+          </p>
+        )}
+      </td>
+      <td className={cell + ' text-right'}>
+        <div className="inline-flex gap-1.5">
+          <button
+            type="button"
+            onClick={onEdit}
+            className={
+              hasRoute
+                ? buttonClass
+                : buttonLayout +
+                  ' border-indigo-200 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+            }
+          >
+            {hasRoute ? '编辑' : '配路由'}
+          </button>
+          <CatalogMenu
+            label={`更多操作 ${rawModelId}`}
+            items={[
+              ...availableUsages.map(({ usage, label }) => ({
+                label: `设为默认 · ${label}`,
+                disabled: savingDefault,
+                onSelect: () => void onDefaultChange(usage, rawModelId),
+              })),
+              { label: '删除模型', danger: true, onSelect: onDelete },
+            ]}
+          />
+        </div>
+      </td>
+    </tr>
   );
 }

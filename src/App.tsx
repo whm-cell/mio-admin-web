@@ -36,8 +36,8 @@ export type NavKey =
 const NAV_ITEMS: { key: NavKey; label: string; subtitle: string; icon: typeof Layers }[] = [
   {
     key: 'catalog',
-    label: '模型目录与参数配置',
-    subtitle: 'OneLink 导入、平台白名单与完整 CRUD',
+    label: '模型目录',
+    subtitle: '导入、路由配置与平台默认',
     icon: Layers,
   },
   {
@@ -209,17 +209,16 @@ export default function App() {
       </aside>
 
       <main className="flex-1 min-w-0 flex flex-col">
-        <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between">
-          <div>
+        {activeNav !== 'catalog' && (
+          <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between">
             <h1 className="text-lg font-semibold text-slate-900">{currentNav.label}</h1>
-            <p className="text-xs text-slate-500 mt-0.5">{currentNav.subtitle}</p>
-          </div>
-          <div className="text-xs text-slate-500 font-mono">
-            {activeNav === 'onelink-sandbox'
-              ? 'API: /api/v1/me & /api/auth/*'
-              : 'API: /api/v1/admin'}
-          </div>
-        </header>
+            {activeNav === 'onelink-sandbox' && (
+              <div className="text-xs text-slate-500 font-mono">
+                API: /api/v1/me &amp; /api/auth/*
+              </div>
+            )}
+          </header>
+        )}
 
         <div className="p-6 max-w-[1440px] w-full mx-auto">
           {activeNav === 'catalog' && <ModelCatalogPage />}
