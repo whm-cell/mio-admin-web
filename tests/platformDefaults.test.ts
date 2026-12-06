@@ -110,17 +110,29 @@ describe('platform default eligibility', () => {
     },
   );
 
-  it('requires the enabled chat route to declare a valid context window', () => {
+  it('requires the enabled chat route to declare both valid token limits', () => {
     const configured = makeModel('sample-chat', {
       chatRouteMeta: enabledRoute,
-      chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
+      chatRoute: { capabilityMetadata: { contextWindow: 128_000, maxOutputTokens: 8192 } },
     });
 
     expect(isPlatformDefaultCandidate(configured, 'chat')).toBe(true);
     expect(isPlatformDefaultCandidate({ ...configured, chatRoute: {} }, 'chat')).toBe(false);
     expect(
       isPlatformDefaultCandidate(
-        { ...configured, chatRoute: { capabilityMetadata: { contextWindow: '128000' } } },
+        {
+          ...configured,
+          chatRoute: { capabilityMetadata: { contextWindow: '128000', maxOutputTokens: 8192 } },
+        },
+        'chat',
+      ),
+    ).toBe(false);
+    expect(
+      isPlatformDefaultCandidate(
+        {
+          ...configured,
+          chatRoute: { capabilityMetadata: { contextWindow: 128_000, maxOutputTokens: '8192' } },
+        },
         'chat',
       ),
     ).toBe(false);
@@ -135,7 +147,7 @@ describe('platform default eligibility', () => {
 
   it('checks each route independently and excludes hidden models from runtime defaults', () => {
     const configured = makeModel('sample-multimodal', {
-      chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
+      chatRoute: { capabilityMetadata: { contextWindow: 128_000, maxOutputTokens: 8192 } },
       chatRouteMeta: enabledRoute,
       imageRouteMeta: { ...enabledRoute, enabled: false },
       videoRouteMeta: enabledRoute,
@@ -218,9 +230,9 @@ describe('PlatformDefaultsCard', () => {
     return renderToStaticMarkup(createElement(PlatformDefaultsCard, { ...baseProps, ...props }));
   }
 
-  function videoSelect(props: Partial<typeof baseProps>) {
+  function usageSelect(props: Partial<typeof baseProps>, label = '视频') {
     const card = PlatformDefaultsCard({ ...baseProps, ...props });
-    const settings = element(card, (node) => node.props.label === '视频');
+    const settings = element(card, (node) => node.props.label === label);
     const renderSettings = settings.type as (props: typeof settings.props) => ReactNode;
     return element(renderSettings(settings.props), (node) => node.type === 'select');
   }
@@ -232,7 +244,7 @@ describe('PlatformDefaultsCard', () => {
         makeModel('sample-chat', {
           displayLabel: 'sample-chat',
           chatRouteMeta: enabledRoute,
-          chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
+          chatRoute: { capabilityMetadata: { contextWindow: 128_000, maxOutputTokens: 8192 } },
         }),
         makeModel('sample-image', { imageRouteMeta: enabledRoute }),
         makeModel('sample-image-ready', {
@@ -249,6 +261,15 @@ describe('PlatformDefaultsCard', () => {
           videoRouteMeta: { ...enabledRoute, driver: 'veo-videos', runtimeAvailable: false },
         }),
         makeModel('sample-unconfigured', { chatRouteMeta: enabledRoute }),
+        makeModel('sample-chat-disabled', {
+          chatRoute: {},
+          chatRouteMeta: { ...enabledRoute, enabled: false },
+        }),
+        makeModel('sample-chat-hidden', {
+          chatRoute: {},
+          chatRouteMeta: enabledRoute,
+          policy: { ...music.policy, userVisible: false },
+        }),
         makeModel('sample-voice', {
           category: 'voice',
           audioRoutes: [audioRoute()],
@@ -281,6 +302,8 @@ describe('PlatformDefaultsCard', () => {
       '<option value="">未设置</option><option value="sample-video" title="服务端视频默认 (sample-video)" selected="">服务端视频默认 (sample-video)</option>',
     );
     expect(html).not.toContain('sample-unconfigured');
+    expect(chatChoices).not.toContain('sample-chat-disabled');
+    expect(chatChoices).not.toContain('sample-chat-hidden');
     expect(html).not.toContain('veo-3.1');
     const voiceChoices = html.match(/aria-label="语音默认模型"[^>]*>(.*?)<\/select>/)?.[1];
     expect(voiceChoices).toContain('value="sample-voice"');
@@ -301,6 +324,55 @@ describe('PlatformDefaultsCard', () => {
     expect(
       [...html.matchAll(/<select aria-label="(.*?)默认模型"/g)].map(([, label]) => label),
     ).toEqual(['对话', '图片', '视频', '语音', '音乐']);
+  });
+
+  it.each([
+    { capabilityMetadata: {}, blocker: '缺上下文与最大输出' },
+    { capabilityMetadata: { contextWindow: 1_048_576 }, blocker: '缺最大输出' },
+    { capabilityMetadata: { maxOutputTokens: 384_000 }, blocker: '缺上下文' },
+    { capabilityMetadata: { contextWindow: 1_048_576, maxOutputTokens: 384_000 }, blocker: null },
+  ])(
+    'renders the chat default option and matching row state ($blocker)',
+    ({ capabilityMetadata, blocker }) => {
+      const item = makeModel('sample-chat', {
+        chatRouteMeta: enabledRoute,
+        chatRoute: { capabilityMetadata },
+      });
+      const html = renderCard({ items: [item] });
+      const chatSelect = html.match(/<select aria-label="对话默认模型"[^>]*>.*?<\/select>/)?.[0];
+      const label = blocker ? `sample-chat · ${blocker}` : 'sample-chat';
+      const disabled = blocker ? ' disabled=""' : '';
+      expect(chatSelect).not.toMatch(/<select[^>]* disabled=""/);
+      expect(chatSelect).toContain(
+        `<option value="sample-chat" title="${label}"${disabled}>${label}</option>`,
+      );
+      expect(getRowDefaultState(item, [])).toEqual({
+        availableUsages: blocker ? [] : [{ usage: 'chat', label: '对话' }],
+        implicitBlockers: blocker ? [blocker] : [],
+      });
+    },
+  );
+
+  it('can clear a previously set chat default that is missing its output limit', () => {
+    const current = {
+      ...videoDefault,
+      usage: 'chat' as const,
+      rawModelId: 'sample-chat',
+      modelRef: 'onelink:sample-chat',
+      displayLabel: null,
+    };
+    const item = makeModel(current.rawModelId, {
+      chatRouteMeta: enabledRoute,
+      chatRoute: { capabilityMetadata: { contextWindow: 128_000 } },
+    });
+    const onChange = vi.fn(async () => true);
+    const select = usageSelect({ items: [item], platformDefaults: [current], onChange }, '对话');
+    expect(select.props).toMatchObject({ disabled: false, value: current.rawModelId });
+    expect(renderToStaticMarkup(select)).toContain(
+      'title="sample-chat · 缺最大输出" disabled="" selected=""',
+    );
+    fire(select, 'onChange', { target: { value: '' } });
+    expect(onChange).toHaveBeenCalledExactlyOnceWith('chat', null);
   });
 
   it('disables only empty usages and omits the old forms and update metadata', () => {
@@ -324,7 +396,7 @@ describe('PlatformDefaultsCard', () => {
       ),
     ).toEqual(['对话', '图片', '语音', '音乐']);
     expect(html.match(/<option value="" selected="">暂无可选模型<\/option>/g)).toHaveLength(4);
-    expect(videoSelect({ platformDefaults: [current] }).props).toMatchObject({
+    expect(usageSelect({ platformDefaults: [current] }).props).toMatchObject({
       disabled: false,
       value: current.rawModelId,
       title: '服务端视频默认 (sample-video)',
@@ -365,7 +437,7 @@ describe('PlatformDefaultsCard', () => {
       videoRouteMeta: enabledRoute,
     });
     const onChange = vi.fn(async () => true);
-    const select = videoSelect({ items: [alternative], platformDefaults: [current], onChange });
+    const select = usageSelect({ items: [alternative], platformDefaults: [current], onChange });
     const currentLabel = `${displayLabel} (${currentId})`;
     const alternativeLabel = `${displayLabel} (${alternative.rawModelId})`;
     expect(select.props).toMatchObject({ disabled: false, value: currentId, title: currentLabel });
@@ -398,7 +470,7 @@ describe('PlatformDefaultsCard', () => {
     expect(html).toContain(`title="${fullAlert}"`);
     expect(html).toContain(`>${fullAlert}</p>`);
     expect(html).not.toContain('sample-alternative');
-    const select = videoSelect(props);
+    const select = usageSelect(props);
     expect(select.props).toMatchObject({ disabled: false, value: videoDefault.rawModelId });
     expect(renderToStaticMarkup(select)).toContain('<option value="">未设置</option>');
     fire(select, 'onChange', { target: { value: '' } });
