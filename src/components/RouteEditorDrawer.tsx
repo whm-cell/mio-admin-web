@@ -15,11 +15,7 @@ import type { ReactNode } from 'react';
 import { adminApi, parseRouteJson } from '../api';
 import { PROVIDER_OPERATIONS } from '../types';
 import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
-import {
-  CHAT_CONTEXT_WINDOW_SHORTCUTS,
-  readChatContextWindow,
-  readChatMaxOutputTokens,
-} from './chatContextWindow';
+import { CHAT_CONTEXT_WINDOW_SHORTCUTS, readChatContextWindow } from './chatContextWindow';
 import { OPERATION_LABELS } from './providerOperations';
 
 interface RouteEditorDrawerProps {
@@ -107,16 +103,20 @@ function routeFromTemplate(
     metadata && typeof metadata === 'object' && !Array.isArray(metadata)
       ? (metadata as Record<string, unknown>)
       : {};
+  const capacityFields = ['contextWindow', 'maxOutputTokens'];
+  const draftMetadata = draft?.operation === 'chat' ? draft.capabilityMetadata : undefined;
   if (
-    draft?.operation !== 'chat' ||
-    (readChatContextWindow(draft) === null && readChatMaxOutputTokens(draft) === null)
+    !draftMetadata ||
+    typeof draftMetadata !== 'object' ||
+    Array.isArray(draftMetadata) ||
+    !capacityFields.some((field) => Object.hasOwn(draftMetadata, field))
   ) {
     delete capabilities.maxOutputTokens;
     return route;
   }
 
-  const draftCapabilities = draft.capabilityMetadata as Record<string, unknown>;
-  for (const field of ['contextWindow', 'maxOutputTokens']) {
+  const draftCapabilities = draftMetadata as Record<string, unknown>;
+  for (const field of capacityFields) {
     if (Object.hasOwn(draftCapabilities, field)) capabilities[field] = draftCapabilities[field];
     else delete capabilities[field];
   }

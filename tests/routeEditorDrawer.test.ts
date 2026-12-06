@@ -492,13 +492,24 @@ describe('model route drawer', () => {
     });
   });
 
-  it.each(['0', '1.5'])(
-    'retains the invalid chat output limit %s and blocks preview after applying a template',
-    (value) => {
-      const tpl = chatTemplate({ inputModalities: ['text'], maxOutputTokens: 4096 });
+  it.each([
+    ['0', 1_048_576],
+    ['1.5', 1_048_576],
+    ['0', undefined],
+  ])(
+    'retains the invalid chat output limit %s with context window %s after applying a template',
+    (value, contextWindow) => {
+      const tpl = chatTemplate({
+        inputModalities: ['text'],
+        contextWindow: 128_000,
+        maxOutputTokens: 4096,
+      });
       const chatRoute = {
         ...declaration('chat'),
-        capabilityMetadata: { contextWindow: 1_048_576, maxOutputTokens: 384_000 },
+        capabilityMetadata: {
+          ...(contextWindow === undefined ? {} : { contextWindow }),
+          maxOutputTokens: 384_000,
+        },
       };
       const ui = drawer({ ...model, category: 'chat', chatRoute }, [tpl]);
       const budget = () => numberInput(ui.view(), '最大输出 Token');
@@ -508,7 +519,7 @@ describe('model route drawer', () => {
       fire(templateButton(ui.view(), tpl), 'onClick');
       expect(budget().props).toMatchObject({
         value,
-        max: 1_048_576,
+        max: contextWindow,
         'aria-invalid': true,
       });
       const hint = element(
@@ -521,6 +532,56 @@ describe('model route drawer', () => {
       expect(ui.requests()).toEqual([]);
     },
   );
+
+  it('keeps invalid capacity fields in the JSON draft when a template is applied', () => {
+    const tpl = chatTemplate({
+      inputModalities: ['text'],
+      contextWindow: 128_000,
+      maxOutputTokens: 4096,
+    });
+    const chatRoute = { ...declaration('chat'), capabilityMetadata: { maxOutputTokens: 8192 } };
+    const ui = drawer({ ...model, category: 'chat', chatRoute }, [tpl]);
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    fire(jsonField(ui.view()), 'onChange', {
+      target: {
+        value: JSON.stringify({
+          ...chatRoute,
+          capabilityMetadata: { contextWindow: 0, maxOutputTokens: 0 },
+        }),
+      },
+    });
+    fire(templateButton(ui.view(), tpl), 'onClick');
+    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual({
+      ...tpl.routeTemplate,
+      rawModelId,
+      capabilityMetadata: { inputModalities: ['text'], contextWindow: 0, maxOutputTokens: 0 },
+    });
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(textContent(ui.view())).toContain('最大输出 Token 必须是正整数。');
+    expect(snapshots(ui.view())).toEqual([]);
+    expect(ui.requests()).toEqual([]);
+  });
+
+  it('keeps an explicitly cleared chat output limit empty when a template is applied', () => {
+    const tpl = chatTemplate({ contextWindow: 128_000, maxOutputTokens: 4096 });
+    const chatRoute = {
+      ...declaration('chat'),
+      capabilityMetadata: { contextWindow: 1_048_576, maxOutputTokens: 8192 },
+    };
+    const ui = drawer({ ...model, category: 'chat', chatRoute }, [tpl]);
+    fire(numberInput(ui.view(), '最大输出 Token'), 'onChange', { target: { value: '' } });
+    fire(templateButton(ui.view(), tpl), 'onClick');
+    expect(numberInput(ui.view(), '最大输出 Token').props).toMatchObject({
+      value: '',
+      max: 1_048_576,
+    });
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(JSON.parse(snapshots(ui.view())[1]!)).toEqual({
+      ...tpl.routeTemplate,
+      rawModelId,
+      capabilityMetadata: { contextWindow: 1_048_576 },
+    });
+  });
 
   it('keeps a legacy chat budget blank and optional when publishing', async () => {
     const ui = drawer({ ...model, category: 'chat' });
