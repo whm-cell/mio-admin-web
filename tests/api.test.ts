@@ -216,6 +216,29 @@ describe('adminApi', () => {
     );
   });
 
+  it('localizes a missing chat output limit when setting a platform default', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn<typeof fetch>().mockResolvedValue(
+        jsonResponse(
+          {
+            error: {
+              code: 'MODEL_MAX_OUTPUT_TOKENS_REQUIRED',
+              message: 'An output token limit is required.',
+            },
+          },
+          409,
+        ),
+      ),
+    );
+
+    await expect(adminApi.setPlatformDefault('chat', 'sample-chat')).rejects.toMatchObject({
+      status: 409,
+      code: 'MODEL_MAX_OUTPUT_TOKENS_REQUIRED',
+      message: '对话模型必须先配置最大输出 Token (maxOutputTokens)，才能设为平台默认',
+    });
+  });
+
   it('serializes the catalog import, create and update contracts', async () => {
     const fetchMock = vi
       .fn<typeof fetch>()

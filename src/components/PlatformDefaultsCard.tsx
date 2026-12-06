@@ -12,6 +12,7 @@ import type {
 import {
   formatContextWindowTokens,
   isChatRouteMissingContextWindow,
+  isChatRouteMissingMaxOutputTokens,
   readChatContextWindow,
 } from './chatContextWindow';
 import { OPERATION_LABELS } from './providerOperations';
@@ -40,11 +41,15 @@ const HIDDEN_MODEL_REASON = '模型已隐藏，尚未上架';
 
 function implicitDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsage): string | null {
   switch (usage) {
-    case 'chat':
-      return isChatRouteMissingContextWindow(item) ||
-        (item.chatRouteMeta?.enabled && readChatContextWindow(item.chatRoute) === null)
-        ? '缺上下文'
-        : null;
+    case 'chat': {
+      const missingRouteBody = item.chatRoute === null && item.chatRouteMeta?.enabled === true;
+      const missingContextWindow = missingRouteBody || isChatRouteMissingContextWindow(item);
+      const missingMaxOutputTokens = missingRouteBody || isChatRouteMissingMaxOutputTokens(item);
+      if (missingContextWindow) {
+        return missingMaxOutputTokens ? '缺上下文与最大输出' : '缺上下文';
+      }
+      return missingMaxOutputTokens ? '缺最大输出' : null;
+    }
     case 'image':
       return item.imageRouteMeta?.enabled && item.imageRouteMeta.runtimeAvailable === false
         ? '图片路由运行未就绪（含异步生图）'
@@ -65,7 +70,7 @@ function implicitDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsag
   }
 }
 
-function platformDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsage): string | null {
+function explicitDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsage): string | null {
   if (usage === 'music') return item.category === 'music' ? null : '仅适用于音乐分类模型';
   if (!item.policy.userVisible) return HIDDEN_MODEL_REASON;
   if (usage === 'voice') {
@@ -76,11 +81,11 @@ function platformDefaultBlocker(item: AdminModelItem, usage: PlatformDefaultUsag
     const route = item[`${usage}RouteMeta`];
     if (route?.enabled !== true) return route ? '路由未启用' : '尚未配置路由';
   }
-  return implicitDefaultBlocker(item, usage);
+  return null;
 }
 
 export function isPlatformDefaultCandidate(item: AdminModelItem, usage: PlatformDefaultUsage) {
-  return platformDefaultBlocker(item, usage) === null;
+  return (explicitDefaultBlocker(item, usage) ?? implicitDefaultBlocker(item, usage)) === null;
 }
 
 type ChangeDefault = (usage: PlatformDefaultUsage, rawModelId: string | null) => Promise<boolean>;
@@ -138,12 +143,30 @@ interface PlatformDefaultsCardProps {
   onChange: ChangeDefault;
 }
 
+interface DefaultModelOption {
+  rawModelId: string;
+  displayLabel: string | null;
+  blocker: string | null;
+}
+
+function modelOptionsForUsage(
+  items: AdminModelItem[],
+  usage: PlatformDefaultUsage,
+): DefaultModelOption[] {
+  return items.flatMap((item) => {
+    if (explicitDefaultBlocker(item, usage)) return [];
+    const blocker = implicitDefaultBlocker(item, usage);
+    if (blocker && (usage !== 'chat' || item.chatRoute === null)) return [];
+    return [{ rawModelId: item.rawModelId, displayLabel: item.displayLabel, blocker }];
+  });
+}
+
 interface UsageSettingsProps {
   usage: PlatformDefaultUsage;
   label: string;
   description?: string;
   current: AdminPlatformDefaultItem | undefined;
-  candidates: AdminModelItem[] | null;
+  modelOptions: DefaultModelOption[];
   saving: boolean;
   onChange: ChangeDefault;
 }
@@ -159,20 +182,23 @@ function UsageSettings({
   label,
   description,
   current,
-  candidates,
+  modelOptions,
   saving,
   onChange,
 }: UsageSettingsProps) {
   const selectId = `platform-default-${usage}`;
   const currentId = current?.rawModelId ?? '';
-  const currentCandidate = candidates?.find(({ rawModelId }) => rawModelId === currentId);
+  const currentOption = modelOptions.find(({ rawModelId }) => rawModelId === currentId);
   const options =
-    currentId && !currentCandidate
-      ? [{ rawModelId: currentId, displayLabel: current?.displayLabel }, ...(candidates ?? [])]
-      : (candidates ?? []);
+    currentId && !currentOption
+      ? [
+          { rawModelId: currentId, displayLabel: current?.displayLabel ?? null, blocker: null },
+          ...modelOptions,
+        ]
+      : modelOptions;
   const emptyLabel = options.length ? '未设置' : '暂无可选模型';
   const currentLabel = currentId
-    ? modelOptionLabel(currentId, current?.displayLabel || currentCandidate?.displayLabel)
+    ? modelOptionLabel(currentId, current?.displayLabel || currentOption?.displayLabel)
     : emptyLabel;
 
   return (
@@ -200,11 +226,17 @@ function UsageSettings({
         className="h-8 w-full min-w-0 truncate rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800 enabled:cursor-pointer focus-visible:outline-indigo-500 disabled:bg-slate-50 disabled:text-slate-500"
       >
         <option value="">{emptyLabel}</option>
-        {options.map(({ rawModelId, displayLabel }) => {
-          const optionLabel =
+        {options.map(({ rawModelId, displayLabel, blocker }) => {
+          const name =
             rawModelId === currentId ? currentLabel : modelOptionLabel(rawModelId, displayLabel);
+          const optionLabel = blocker ? `${name} · ${blocker}` : name;
           return (
-            <option key={rawModelId} value={rawModelId} title={optionLabel}>
+            <option
+              key={rawModelId}
+              value={rawModelId}
+              title={optionLabel}
+              disabled={blocker ? true : undefined}
+            >
               {optionLabel}
             </option>
           );
@@ -260,11 +292,7 @@ export function PlatformDefaultsCard({
               label={label}
               description={description}
               current={platformDefaults.find((entry) => entry.usage === usage)}
-              candidates={
-                items && !candidatesError
-                  ? items.filter((item) => isPlatformDefaultCandidate(item, usage))
-                  : null
-              }
+              modelOptions={items && !candidatesError ? modelOptionsForUsage(items, usage) : []}
               saving={saving}
               onChange={onChange}
             />

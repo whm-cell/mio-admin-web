@@ -4,8 +4,10 @@ import {
   CHAT_CONTEXT_WINDOW_SHORTCUTS,
   formatContextWindowTokens,
   isChatRouteMissingContextWindow,
+  isChatRouteMissingMaxOutputTokens,
   parseContextWindowInput,
   readChatContextWindow,
+  readChatMaxOutputTokens,
 } from '../src/components/chatContextWindow';
 import type { AdminModelItem } from '../src/types';
 
@@ -79,6 +81,37 @@ describe('chatContextWindow helpers', () => {
     expect(readChatContextWindow({ capabilityMetadata: { contextWindow: 1_048_576 } })).toBe(
       1_048_576,
     );
+  });
+
+  it('reads only positive safe integer output token limits', () => {
+    expect(readChatMaxOutputTokens(null)).toBeNull();
+    expect(readChatMaxOutputTokens({ capabilityMetadata: [] })).toBeNull();
+    expect(
+      readChatMaxOutputTokens({ capabilityMetadata: { contextWindow: 1_048_576 } }),
+    ).toBeNull();
+    for (const maxOutputTokens of [null, '384000', 0, -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(readChatMaxOutputTokens({ capabilityMetadata: { maxOutputTokens } })).toBeNull();
+    }
+    for (const maxOutputTokens of [1, 384_000, Number.MAX_SAFE_INTEGER]) {
+      expect(readChatMaxOutputTokens({ capabilityMetadata: { maxOutputTokens } })).toBe(
+        maxOutputTokens,
+      );
+    }
+  });
+
+  it('flags missing or invalid output limits only on declared chat routes', () => {
+    expect(isChatRouteMissingMaxOutputTokens(makeModel())).toBe(false);
+    expect(isChatRouteMissingMaxOutputTokens(makeModel({ chatRoute: {} }))).toBe(true);
+    expect(
+      isChatRouteMissingMaxOutputTokens(
+        makeModel({ chatRoute: { capabilityMetadata: { maxOutputTokens: 0 } } }),
+      ),
+    ).toBe(true);
+    expect(
+      isChatRouteMissingMaxOutputTokens(
+        makeModel({ category: 'image', chatRoute: null, imageRoute: {} }),
+      ),
+    ).toBe(false);
   });
 
   it('formats common binary/decimal K and M context window sizes cleanly', () => {

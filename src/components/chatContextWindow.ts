@@ -30,6 +30,17 @@ export function readChatContextWindow(route: Record<string, unknown> | null): nu
   return value;
 }
 
+export function readChatMaxOutputTokens(route: Record<string, unknown> | null): number | null {
+  if (!route) return null;
+  const meta = route.capabilityMetadata;
+  if (!meta || typeof meta !== 'object' || Array.isArray(meta)) return null;
+  const value = (meta as Record<string, unknown>).maxOutputTokens;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    return null;
+  }
+  return value;
+}
+
 export function formatContextWindowTokens(tokens: number): string {
   if (tokens === 1_048_576) return '1M';
   if (tokens >= 1_000_000 && tokens % 1_000_000 === 0) {
@@ -49,6 +60,10 @@ export function formatContextWindowTokens(tokens: number): string {
 
 export function isChatRouteMissingContextWindow(item: AdminModelItem): boolean {
   return item.chatRoute !== null && readChatContextWindow(item.chatRoute) === null;
+}
+
+export function isChatRouteMissingMaxOutputTokens(item: AdminModelItem): boolean {
+  return item.chatRoute !== null && readChatMaxOutputTokens(item.chatRoute) === null;
 }
 
 export function parseContextWindowInput(raw: string): number | null {

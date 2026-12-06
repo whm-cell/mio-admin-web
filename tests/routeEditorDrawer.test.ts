@@ -51,6 +51,21 @@ function template(operation: ProviderOperation): RouteTemplateItem {
   };
 }
 
+function chatTemplate(capabilityMetadata: Record<string, unknown>): RouteTemplateItem {
+  const base = template('chat');
+  const driver = 'fixture-template-chat';
+  return {
+    ...base,
+    driver,
+    routeTemplate: {
+      ...base.routeTemplate,
+      driver,
+      submitPath: '/fixture/template-chat',
+      capabilityMetadata,
+    },
+  };
+}
+
 const model: AdminModelItem = {
   rawModelId,
   displayLabel: '多操作型号',
@@ -153,6 +168,13 @@ function drawer(
 
 function operationButton(tree: ReactNode, operation: ProviderOperation) {
   return element(tree, (node) => node.type === 'button' && node.props.title === operation);
+}
+
+function templateButton(tree: ReactNode, tpl: RouteTemplateItem) {
+  return element(
+    tree,
+    (node) => node.type === 'button' && textContent(node.props.children).includes(tpl.label),
+  );
 }
 
 function jsonField(tree: ReactNode) {
@@ -346,14 +368,7 @@ describe('model route drawer', () => {
     expect(snapshots(ui.view())).toEqual([]);
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
     const imageTemplate = template('image.generate');
-    fire(
-      element(
-        ui.view(),
-        (node) =>
-          node.type === 'button' && textContent(node.props.children).includes(imageTemplate.label),
-      ),
-      'onClick',
-    );
+    fire(templateButton(ui.view(), imageTemplate), 'onClick');
     expect(snapshots(ui.view())).toEqual([]);
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
     expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
@@ -363,12 +378,156 @@ describe('model route drawer', () => {
     expect(ui.requests()).toEqual([]);
   });
 
+  it.each([undefined, 4096])(
+    'publishes the chat draft limits after applying a template with output limit %s',
+    async (maxOutputTokens) => {
+      const templateMetadata = {
+        inputModalities: ['text', 'image'],
+        ...(maxOutputTokens === undefined ? {} : { contextWindow: 128_000, maxOutputTokens }),
+      };
+      const tpl = chatTemplate(templateMetadata);
+      const chatRoute = {
+        ...declaration('chat'),
+        capabilityMetadata: {
+          inputModalities: ['text'],
+          contextWindow: 1_048_576,
+          maxOutputTokens: 384_000,
+        },
+      };
+      const ui = drawer({ ...model, category: 'chat', chatRoute }, [tpl]);
+      fire(templateButton(ui.view(), tpl), 'onClick');
+
+      expect(numberInput(ui.view(), '最大输出 Token').props).toMatchObject({
+        value: '384000',
+        max: 1_048_576,
+      });
+      const route = {
+        ...tpl.routeTemplate,
+        rawModelId,
+        capabilityMetadata: {
+          inputModalities: ['text', 'image'],
+          contextWindow: 1_048_576,
+          maxOutputTokens: 384_000,
+        },
+      };
+      fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+      expect(JSON.parse(snapshots(ui.view())[1]!)).toEqual(route);
+      fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+      await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
+      expect(ui.requests()).toEqual([
+        { path: '/api/v1/admin/routes', method: 'POST', body: { route } },
+      ]);
+      expect(tpl.routeTemplate.capabilityMetadata).toEqual(templateMetadata);
+    },
+  );
+
+  it.each([undefined, 4096])(
+    'leaves a new chat output limit empty on opening and applying a template with limit %s',
+    (maxOutputTokens) => {
+      const capabilityMetadata = { inputModalities: ['text'], contextWindow: 128_000 };
+      const tpl = chatTemplate({
+        ...capabilityMetadata,
+        ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+      });
+      const ui = drawer({ ...unroutedModel, category: 'chat' }, [tpl]);
+      const budget = () => numberInput(ui.view(), '最大输出 Token');
+      expect(budget().props).toMatchObject({ value: '', max: 128_000 });
+      fire(templateButton(ui.view(), tpl), 'onClick');
+      expect(budget().props).toMatchObject({ value: '', max: 128_000 });
+      fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+      expect(JSON.parse(snapshots(ui.view())[1]!)).toEqual({
+        ...tpl.routeTemplate,
+        rawModelId,
+        capabilityMetadata,
+      });
+    },
+  );
+
+  it('takes the output limit from the current chat JSON and keeps its missing context unset', () => {
+    const tpl = chatTemplate({
+      inputModalities: ['text', 'image'],
+      contextWindow: 128_000,
+      maxOutputTokens: 4096,
+    });
+    const chatRoute = {
+      ...declaration('chat'),
+      capabilityMetadata: { contextWindow: 128_000, maxOutputTokens: 8192 },
+    };
+    const ui = drawer({ ...model, category: 'chat', chatRoute }, [tpl]);
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    fire(jsonField(ui.view()), 'onChange', {
+      target: {
+        value: JSON.stringify({
+          ...chatRoute,
+          capabilityMetadata: { maxOutputTokens: 384_000 },
+        }),
+      },
+    });
+    fire(templateButton(ui.view(), tpl), 'onClick');
+    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual({
+      ...tpl.routeTemplate,
+      rawModelId,
+      capabilityMetadata: { inputModalities: ['text', 'image'], maxOutputTokens: 384_000 },
+    });
+  });
+
+  it('repairs invalid chat JSON by applying the template with the last available specifications', () => {
+    const tpl = chatTemplate({ inputModalities: ['text'], maxOutputTokens: 4096 });
+    const chatRoute = {
+      ...declaration('chat'),
+      capabilityMetadata: { contextWindow: 1_048_576 },
+    };
+    const ui = drawer({ ...model, category: 'chat', chatRoute }, [tpl]);
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    fire(jsonField(ui.view()), 'onChange', { target: { value: '{' } });
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(textContent(ui.view())).toContain('JSON 解析失败');
+
+    fire(templateButton(ui.view(), tpl), 'onClick');
+    expect(textContent(ui.view())).not.toContain('JSON 解析失败');
+    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual({
+      ...tpl.routeTemplate,
+      rawModelId,
+      capabilityMetadata: { inputModalities: ['text'], contextWindow: 1_048_576 },
+    });
+  });
+
+  it.each(['0', '1.5'])(
+    'retains the invalid chat output limit %s and blocks preview after applying a template',
+    (value) => {
+      const tpl = chatTemplate({ inputModalities: ['text'], maxOutputTokens: 4096 });
+      const chatRoute = {
+        ...declaration('chat'),
+        capabilityMetadata: { contextWindow: 1_048_576, maxOutputTokens: 384_000 },
+      };
+      const ui = drawer({ ...model, category: 'chat', chatRoute }, [tpl]);
+      const budget = () => numberInput(ui.view(), '最大输出 Token');
+      fire(budget(), 'onChange', { target: { value } });
+      expect(budget().props['aria-invalid']).toBe(true);
+
+      fire(templateButton(ui.view(), tpl), 'onClick');
+      expect(budget().props).toMatchObject({
+        value,
+        max: 1_048_576,
+        'aria-invalid': true,
+      });
+      const hint = element(
+        ui.view(),
+        (node) => node.props.id === budget().props['aria-describedby'],
+      );
+      expect(textContent(hint.props.children)).toBe('最大输出 Token 必须是正整数。');
+      fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+      expect(snapshots(ui.view())).toEqual([]);
+      expect(ui.requests()).toEqual([]);
+    },
+  );
+
   it('keeps a legacy chat budget blank and optional when publishing', async () => {
     const ui = drawer({ ...model, category: 'chat' });
     const budget = numberInput(ui.view(), '最大输出 Token');
     expect(budget.props).toMatchObject({ min: 1, value: '', placeholder: '如 65536 / 393216' });
     expect(budget.props.max).toBeUndefined();
-    expect(textContent(ui.view())).toContain('填写时请以模型实际规格为准');
+    expect(textContent(ui.view())).toContain('平台默认或漫剧须按模型规格填写');
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
     fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
     await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
@@ -386,10 +545,10 @@ describe('model route drawer', () => {
     const ui = drawer({ ...model, category: 'chat', chatRoute });
     const budget = () => numberInput(ui.view(), '最大输出 Token');
     expect(budget().props.value).toBe('393216');
-    expect(textContent(ui.view())).not.toContain('填写时请以模型实际规格为准');
+    expect(textContent(ui.view())).not.toContain('平台默认或漫剧须按模型规格填写');
     fire(budget(), 'onChange', { target: { value: '' } });
     expect(budget().props.value).toBe('');
-    expect(textContent(ui.view())).toContain('填写时请以模型实际规格为准');
+    expect(textContent(ui.view())).toContain('平台默认或漫剧须按模型规格填写');
     const route = { ...chatRoute, capabilityMetadata: metadata };
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
     expect(JSON.parse(snapshots(ui.view())[1]!)).toEqual(route);

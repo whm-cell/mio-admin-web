@@ -15,7 +15,11 @@ import type { ReactNode } from 'react';
 import { adminApi, parseRouteJson } from '../api';
 import { PROVIDER_OPERATIONS } from '../types';
 import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
-import { CHAT_CONTEXT_WINDOW_SHORTCUTS, readChatContextWindow } from './chatContextWindow';
+import {
+  CHAT_CONTEXT_WINDOW_SHORTCUTS,
+  readChatContextWindow,
+  readChatMaxOutputTokens,
+} from './chatContextWindow';
 import { OPERATION_LABELS } from './providerOperations';
 
 interface RouteEditorDrawerProps {
@@ -86,6 +90,40 @@ function validateChatOutputBudget(route: RouteDraft): string | null {
   return null;
 }
 
+function routeFromTemplate(
+  template: RouteTemplateItem,
+  rawModelId: string,
+  draft: RouteDraft | null = null,
+): RouteDraft {
+  const route: RouteDraft = {
+    ...structuredClone(template.routeTemplate),
+    rawModelId,
+    operation: template.operation,
+  };
+  if (route.operation !== 'chat') return route;
+
+  const metadata = route.capabilityMetadata;
+  const capabilities =
+    metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+      ? (metadata as Record<string, unknown>)
+      : {};
+  if (
+    draft?.operation !== 'chat' ||
+    (readChatContextWindow(draft) === null && readChatMaxOutputTokens(draft) === null)
+  ) {
+    delete capabilities.maxOutputTokens;
+    return route;
+  }
+
+  const draftCapabilities = draft.capabilityMetadata as Record<string, unknown>;
+  for (const field of ['contextWindow', 'maxOutputTokens']) {
+    if (Object.hasOwn(draftCapabilities, field)) capabilities[field] = draftCapabilities[field];
+    else delete capabilities[field];
+  }
+  route.capabilityMetadata = capabilities;
+  return route;
+}
+
 function startingEditor(
   model: AdminModelItem,
   operation: ProviderOperation,
@@ -93,10 +131,11 @@ function startingEditor(
 ): EditorState {
   const baseline = routeForOperation(model, operation);
   const template = baseline ? undefined : templates.find((item) => item.operation === operation);
-  const source = baseline ?? template?.routeTemplate;
-  const route = source
-    ? { ...structuredClone(source), rawModelId: model.rawModelId, operation }
-    : null;
+  const route = baseline
+    ? { ...structuredClone(baseline), rawModelId: model.rawModelId, operation }
+    : template
+      ? routeFromTemplate(template, model.rawModelId)
+      : null;
   return {
     operation,
     templateId: template?.id ?? null,
@@ -198,11 +237,15 @@ export function RouteEditorDrawer({
   };
 
   const applyTemplate = (tpl: RouteTemplateItem) => {
-    const route = {
-      ...structuredClone(tpl.routeTemplate),
-      rawModelId: targetModelId,
-      operation: tpl.operation,
-    };
+    let draft = editor.route;
+    if (tpl.operation === 'chat' && editorMode === 'json') {
+      try {
+        draft = parseRouteJson(jsonText);
+      } catch {
+        // Applying a template can recover unfinished JSON using the last available draft.
+      }
+    }
+    const route = routeFromTemplate(tpl, targetModelId, draft);
     replaceEditor({ ...editor, templateId: tpl.id, route, text: JSON.stringify(route, null, 2) });
   };
 
@@ -1257,7 +1300,7 @@ export function RouteEditorDrawer({
                           >
                             {chatBudgetError ??
                               (capabilityMetadata.maxOutputTokens === undefined
-                                ? '可留空。填写时请以模型实际规格为准。'
+                                ? '可留空。平台默认或漫剧须按模型规格填写。'
                                 : null)}
                           </p>
                         </div>

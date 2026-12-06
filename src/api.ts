@@ -87,6 +87,8 @@ export const CODE_LABELS: Record<string, string> = {
   MODEL_ROUTE_REQUIRED: '请先发布并启用该型号的路由，再上架',
   PLATFORM_DEFAULT_IN_USE: '该模型正作为平台默认模型使用，请先在顶部切换或清空平台默认后再操作',
   MODEL_CONTEXT_WINDOW_REQUIRED: '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
+  MODEL_MAX_OUTPUT_TOKENS_REQUIRED:
+    '对话模型必须先配置最大输出 Token (maxOutputTokens)，才能设为平台默认',
   MODEL_HIDDEN: '模型已隐藏，请先开启白名单可见后再设为平台默认',
   MODEL_USAGE_UNSUPPORTED: '请选择分类为「音乐」的目录模型',
   MODEL_ROUTE_DISABLED: '该用途路由已停用，请先启用路由后再设为平台默认',
