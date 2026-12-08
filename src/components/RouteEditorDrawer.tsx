@@ -14,6 +14,7 @@ import type { ReactNode } from 'react';
 import { adminApi, parseRouteJson } from '../api';
 import { PROVIDER_OPERATIONS } from '../types';
 import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
+import { readChatCapabilities } from './ChatRouteForm';
 import { OPERATION_LABELS } from './providerOperations';
 import { ModelMetadataSection, PublishDiffBox } from './RouteDrawerSections';
 import type { RouteDraft, RouteFormDrivers } from './routeFormHelpers';
@@ -75,24 +76,14 @@ function routeFromTemplate(
   };
   if (route.operation !== 'chat') return route;
 
-  const metadata = route.capabilityMetadata;
-  const capabilities =
-    metadata && typeof metadata === 'object' && !Array.isArray(metadata)
-      ? (metadata as Record<string, unknown>)
-      : {};
+  const capabilities = readChatCapabilities(route);
   const capacityFields = ['contextWindow', 'maxOutputTokens'];
-  const draftMetadata = draft?.operation === 'chat' ? draft.capabilityMetadata : undefined;
-  if (
-    !draftMetadata ||
-    typeof draftMetadata !== 'object' ||
-    Array.isArray(draftMetadata) ||
-    !capacityFields.some((field) => Object.hasOwn(draftMetadata, field))
-  ) {
+  const draftCapabilities = draft?.operation === 'chat' ? readChatCapabilities(draft) : {};
+  if (!capacityFields.some((field) => Object.hasOwn(draftCapabilities, field))) {
     delete capabilities.maxOutputTokens;
     return route;
   }
 
-  const draftCapabilities = draftMetadata as Record<string, unknown>;
   for (const field of capacityFields) {
     if (Object.hasOwn(draftCapabilities, field)) capabilities[field] = draftCapabilities[field];
     else delete capabilities[field];
@@ -192,6 +183,15 @@ export function RouteEditorDrawer({
 
   const syncDraft = (next: RouteDraft) => {
     replaceEditor({ ...editor, route: next, text: JSON.stringify(next, null, 2) });
+  };
+
+  const applyFetchedDraft = (expected: RouteDraft, route: RouteDraft) => {
+    setEditor((current) =>
+      current.mode === 'visual' && current.route === expected
+        ? { ...current, route, text: JSON.stringify(route, null, 2) }
+        : current,
+    );
+    setPublishPreview(null);
   };
 
   const applyTemplate = (tpl: RouteTemplateItem) => {
@@ -665,6 +665,7 @@ export function RouteEditorDrawer({
                   drivers={drivers}
                   dynamicUiHints={dynamicUiHints}
                   onChange={syncDraft}
+                  specPull={{ rawModelId: targetModelId, onApply: applyFetchedDraft }}
                 />
               )}
 

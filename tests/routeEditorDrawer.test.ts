@@ -4,7 +4,14 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RouteEditorDrawer } from '../src/components/RouteEditorDrawer';
 import { PROVIDER_OPERATIONS } from '../src/types';
-import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../src/types';
+import type {
+  AdminModelItem,
+  Category,
+  OneLinkAvailableSpec,
+  OneLinkModelSpecItem,
+  ProviderOperation,
+  RouteTemplateItem,
+} from '../src/types';
 
 const rawModelId = 'fixture/multiple-routes';
 const timestamp = '2026-12-05T05:00:00.000Z';
@@ -119,6 +126,7 @@ const unroutedModel = {
 function drawer(
   currentModel: AdminModelItem = model,
   templates = PROVIDER_OPERATIONS.map(template),
+  specResponse?: () => Promise<Response>,
 ) {
   const frame = new HookFrame();
   const onClose = vi.fn();
@@ -147,6 +155,9 @@ function drawer(
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
     const endpoint = `${init?.method} ${String(input)}`;
     switch (endpoint) {
+      case 'POST /api/v1/admin/onelink/model-specs':
+        if (specResponse) return specResponse();
+        throw new Error('Unexpected specs request');
       case 'POST /api/v1/admin/routes':
         return new Response(JSON.stringify({ total: 1, inserted: 0, updated: 1, unchanged: 0 }));
       case 'DELETE /api/v1/admin/routes':
@@ -160,6 +171,7 @@ function drawer(
   vi.stubGlobal('fetch', fetchMock);
   return {
     view,
+    fetchMock,
     onClose,
     onSaved,
     onTemplateSaved,
@@ -217,8 +229,165 @@ function snapshots(tree: ReactNode) {
     .map((node) => textContent(node.props.children));
 }
 
+function chatModel(capabilityMetadata: Record<string, unknown>): AdminModelItem {
+  return { ...model, category: 'chat', chatRoute: { ...declaration('chat'), capabilityMetadata } };
+}
+
+function specResult(overrides: Partial<OneLinkAvailableSpec> = {}): OneLinkAvailableSpec {
+  return {
+    rawModelId,
+    status: 'ok',
+    contextWindow: 512_000,
+    maxOutputTokens: 64_000,
+    supportsVision: true,
+    contextRange: null,
+    maxOutputRange: null,
+    activeChannelCount: 2,
+    warnings: [],
+    ...overrides,
+  };
+}
+
+function specsResponse(item: OneLinkModelSpecItem): Response {
+  return Response.json({ fetchedAt: timestamp, items: [item] });
+}
+
 describe('model route drawer', () => {
   afterEach(() => vi.unstubAllGlobals());
+
+  it('prefills only chat specs, explains channel limits and keeps publication behind the existing confirmation', async () => {
+    const metadata = {
+      contextWindow: 200_000,
+      maxOutputTokens: 32_000,
+      inputModalities: ['text'],
+      reasoning: { supported: true, efforts: ['medium'] },
+      cacheRetention: 'short',
+    };
+    const ui = drawer(chatModel(metadata), undefined, async () =>
+      specsResponse(
+        specResult({
+          contextRange: [512_000, 1_000_000],
+          maxOutputRange: [64_000, 128_000],
+          warnings: ['CHANNEL_LIMITS_DIVERGED'],
+        }),
+      ),
+    );
+    fire(operationButton(ui.view(), 'image.generate'), 'onClick');
+    expect(renderToStaticMarkup(ui.view())).not.toContain('从 OneLink 拉取规格');
+    fire(operationButton(ui.view(), 'chat'), 'onClick');
+
+    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
+    expect(button(ui.view(), '从 OneLink 拉取规格').props.disabled).toBe(true);
+    expect(renderToStaticMarkup(ui.view())).toContain('正在拉取规格');
+    await vi.waitFor(() => {
+      expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(512_000);
+      expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('64000');
+    });
+    const html = renderToStaticMarkup(ui.view());
+    expect(html).toContain('线路额度不同');
+    expect(html).toContain('512,000–1,000,000');
+    expect(html).not.toContain('CHANNEL_LIMITS_DIVERGED');
+    expect(ui.requests()).toEqual([
+      {
+        path: '/api/v1/admin/onelink/model-specs',
+        method: 'POST',
+        body: { rawModelIds: [rawModelId] },
+      },
+    ]);
+
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(ui.requests()).toHaveLength(1);
+    fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+    await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledOnce());
+    expect(ui.requests()[1]).toMatchObject({
+      path: '/api/v1/admin/routes',
+      body: {
+        route: {
+          ...declaration('chat'),
+          capabilityMetadata: {
+            ...metadata,
+            contextWindow: 512_000,
+            maxOutputTokens: 64_000,
+            inputModalities: ['text', 'image'],
+          },
+        },
+      },
+    });
+  });
+
+  it('localizes a failed item and leaves existing values and vision budgets intact on null suggestions', async () => {
+    const metadata = {
+      contextWindow: 128_000,
+      maxOutputTokens: 24_000,
+      inputModalities: ['text', 'image'],
+      maxRequestImages: 4,
+      cacheRetention: 'none',
+    };
+    const reply = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(
+        specsResponse({ rawModelId, status: 'failed', errorCode: 'UPSTREAM_TIMEOUT' }),
+      )
+      .mockResolvedValueOnce(
+        specsResponse(
+          specResult({
+            contextWindow: null,
+            maxOutputTokens: null,
+            supportsVision: null,
+            warnings: ['CONTEXT_UNIT_SUSPECT', 'MAX_OUTPUT_MISSING'],
+          }),
+        ),
+      );
+    const ui = drawer(chatModel(metadata), undefined, reply);
+    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('OneLink 响应超时'));
+    expect(renderToStaticMarkup(ui.view())).not.toContain('UPSTREAM_TIMEOUT');
+    expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('24000');
+
+    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('单位疑似有误'));
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toMatchObject({
+      capabilityMetadata: metadata,
+    });
+    expect(ui.requests().map(({ path }) => path)).toEqual([
+      '/api/v1/admin/onelink/model-specs',
+      '/api/v1/admin/onelink/model-specs',
+    ]);
+  });
+
+  it('abandons a stale response when the operator edits the draft or switches operations', async () => {
+    let finish!: (response: Response) => void;
+    let pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    const ui = drawer(
+      chatModel({ contextWindow: 128_000, maxOutputTokens: 16_000 }),
+      undefined,
+      () => pending,
+    );
+    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
+    fire(numberInput(ui.view(), '上下文窗口（可选）'), 'onChange', { target: { value: '196000' } });
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(196_000);
+    expect(ui.fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+    const first = specsResponse(specResult());
+    finish(first);
+    await vi.waitFor(() => expect(first.bodyUsed).toBe(true));
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(196_000);
+
+    pending = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
+    fire(operationButton(ui.view(), 'image.generate'), 'onClick');
+    expect(renderToStaticMarkup(ui.view())).not.toContain('从 OneLink 拉取规格');
+    expect(ui.fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
+    const second = specsResponse(specResult());
+    finish(second);
+    await vi.waitFor(() => expect(second.bodyUsed).toBe(true));
+    expect(operationButton(ui.view(), 'image.generate').props['aria-pressed']).toBe(true);
+    expect(ui.requests()).toHaveLength(2);
+  });
 
   it.each(PROVIDER_OPERATIONS)(
     'diffs and deletes only the selected %s declaration',

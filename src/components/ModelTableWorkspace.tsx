@@ -11,6 +11,8 @@ import type {
 } from '../types';
 import { BatchApplyTemplateModal } from './BatchApplyTemplateModal';
 import { BatchChatContextModal } from './BatchChatContextModal';
+import { BatchFetchSpecsModal } from './BatchFetchSpecsModal';
+import type { BatchSpecsTarget } from './BatchFetchSpecsModal';
 import { BatchRoutesJsonModal } from './BatchRoutesJsonModal';
 import { catalogErrorMessage, CreateModelModal, DeleteModelDialog } from './CreateModelModal';
 import { CatalogRow, MODEL_CATEGORY_LABELS } from './PlatformDefaultsCard';
@@ -145,6 +147,9 @@ export function ModelTableWorkspace({
 
   const selectedModels = scopeItems.filter((item) => selectedIds.has(item.rawModelId));
   const selectedChatModels = selectedModels.filter((item) => item.chatRoute !== null);
+  const selectedSpecsTargets = selectedChatModels.filter(
+    (item): item is AdminModelItem & BatchSpecsTarget => item.chatRouteMeta !== null,
+  );
   const editingModel =
     (editingModelId ? scopeItems.find((item) => item.rawModelId === editingModelId) : null) ??
     (editingModelId ? allModels.find((item) => item.rawModelId === editingModelId) : null) ??
@@ -284,6 +289,18 @@ export function ModelTableWorkspace({
             >
               <Layers className="h-3.5 w-3.5" /> 批量设置上下文 ({selectedChatModels.length})
             </button>
+            {selectedSpecsTargets.length > 0 && (
+              <BatchFetchSpecsModal
+                targets={selectedSpecsTargets}
+                disabled={loading || fullCatalogError !== null}
+                onRefreshCatalog={onRefreshAll}
+                onPublished={(message) => {
+                  setSelectedIds(new Set());
+                  onNotice(message);
+                  void onRefreshAll();
+                }}
+              />
+            )}
             <button
               type="button"
               onClick={() => onBatchJsonOpenChange(true)}
