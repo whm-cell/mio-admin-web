@@ -129,6 +129,9 @@ describe('route templates page', () => {
         );
       }
       fire(button(ui.view(), action), 'onClick');
+      const markup = renderToStaticMarkup(ui.modal());
+      expect(markup).toContain('可选尺寸 / 分辨率白名单');
+      expect(markup).not.toMatch(/推荐(?:尺寸|比例|输出格式)（逗号分隔）/);
       const isEdit = action === '编辑';
       if (isEdit) {
         const description = element(ui.modal(), (node) => node.props.value === source.description);
@@ -198,5 +201,233 @@ describe('route templates page', () => {
     fire(button(ui.view(), '新建快捷模板'), 'onClick');
     fire(button(ui.modal(), '表单'), 'onClick');
     expect(renderToStaticMarkup(ui.modal())).toContain('模板协议操作类型');
+  });
+
+  it.each([
+    {
+      driver: 'vidu-images',
+      vendor: 'vidu',
+      submitPath: '/vidu/ent/v2/reference2image',
+      queryPathTemplate: '/vidu/ent/v2/tasks/{task_id}/creations',
+      maxN: 2,
+      allowExplicitN: false,
+      allowedSizes: ['1080p', '2K', '4K'],
+    },
+    {
+      driver: 'volcengine-ark-images',
+      vendor: 'volcengine',
+      submitPath: '/volc/api/v3/images/generations',
+      maxN: 15,
+      allowExplicitN: true,
+      allowedSizes: ['2K', '3K'],
+    },
+  ])(
+    'preserves the declaration on open and saves edited count and sizes for $driver',
+    async (route) => {
+      const source = databaseTemplate('image.generate');
+      const { driver, vendor, submitPath, queryPathTemplate, maxN, allowExplicitN, allowedSizes } =
+        route;
+      const routeTemplate = {
+        ...source.routeTemplate,
+        driver,
+        vendor,
+        submitPath,
+        queryPathTemplate,
+        classification: 'image',
+        sourceKind: 'protocol-reference',
+        source: 'fixture',
+        enabled: true,
+        paramSpec: {
+          supportedOperations: ['generate'],
+          requiresAsync: Boolean(queryPathTemplate),
+          maxN,
+          allowExplicitN,
+          allowedSizes,
+          allowedAspectRatios: ['16:9'],
+          maxReferenceImages: 1,
+          allowGenerateReferences: true,
+          allowMaskPng: false,
+          allowOutpaintGeometry: false,
+          allowCustomDimensions: false,
+          allowedQualities: [],
+          allowedBackgrounds: [],
+          allowedModerations: [],
+          allowedOutputFormats: [],
+          allowWatermarkOverride: false,
+          async: queryPathTemplate
+            ? { operations: ['generate'], maxQueries: 120, maxAgeSeconds: 600 }
+            : null,
+        },
+        requestDefaults: { defaultSize: '2K' },
+        outputSpec: { fixedOutputFormat: null },
+      };
+      const ui = await mountTemplates([{ ...source, driver, vendor, routeTemplate }]);
+      expect(renderToStaticMarkup(ui.view())).toContain(`≤${maxN} 张`);
+
+      fire(button(ui.view(), '编辑'), 'onClick');
+      const maxNInput = () =>
+        element(
+          ui.modal(),
+          (node) => node.type === 'input' && node.props['aria-label'] === '最大输出张数',
+        );
+      const readDraft = () => {
+        fire(button(ui.modal(), 'JSON'), 'onClick');
+        return String(element(ui.modal(), (node) => node.type === 'textarea').props.value);
+      };
+      expect(maxNInput().props).toMatchObject({ value: maxN, min: 1, max: 16 });
+      expect(maxNInput().props.disabled).not.toBe(true);
+      expect(readDraft()).toBe(JSON.stringify(routeTemplate, null, 2));
+      fire(button(ui.modal(), '表单'), 'onClick');
+      if (!allowExplicitN) {
+        fire(maxNInput(), 'onChange', { target: { value: '1' } });
+        expect(JSON.parse(readDraft())).toMatchObject({
+          paramSpec: { maxN: 1, allowExplicitN: false },
+        });
+        fire(button(ui.modal(), '表单'), 'onClick');
+      }
+      fire(maxNInput(), 'onChange', { target: { value: '2' } });
+      if (allowExplicitN) {
+        fire(button(ui.modal(), '2K'), 'onClick');
+        expect(
+          element(ui.modal(), (node) => node.props['aria-label'] === '默认尺寸').props.value,
+        ).toBe('');
+      }
+
+      ui.submit();
+      await vi.waitFor(() =>
+        expect(renderToStaticMarkup(ui.view())).toContain('已更新快捷配置模板'),
+      );
+      const payload = ui.writes()[0]!.body as {
+        routeTemplate: {
+          paramSpec: Record<string, unknown>;
+          requestDefaults: Record<string, unknown>;
+        };
+      };
+      expect(payload.routeTemplate.paramSpec).toMatchObject({
+        allowExplicitN: true,
+        maxN: 2,
+        allowedSizes: allowExplicitN ? ['3K'] : allowedSizes,
+      });
+      expect(payload.routeTemplate.requestDefaults).toEqual(
+        allowExplicitN ? {} : { defaultSize: '2K' },
+      );
+    },
+  );
+
+  it('renders image spec pills, hides duplicate uiHints for matrix templates, and keeps matrix bounds synced', async () => {
+    const matrixTemplate: RouteTemplateItem = {
+      ...databaseTemplate('image.generate'),
+      id: 'id-openai-matrix',
+      templateKey: 'openai-images',
+      label: 'OpenAI GPT-Image 2 / 2.5 / 2.6 生图',
+      vendor: 'openai',
+      driver: 'openai-images',
+      routeTemplate: {
+        operation: 'image.generate',
+        providerType: 'onelink',
+        vendor: 'openai',
+        driver: 'openai-images',
+        submitPath: '/v1/images/generations',
+        editPath: '/v1/images/edits',
+        sourceVersion: '1',
+        paramSpec: {
+          supportedOperations: ['generate', 'edit'],
+          requiresAsync: false,
+          maxN: 10,
+          allowExplicitN: true,
+          allowedSizes: ['1K', '2K', 'auto'],
+          resolutionSizeMap: {
+            '1K': { '1:1': '1024x1024', '16:9': '1376x768' },
+            '2K': { '1:1': '2048x2048', '16:9': '2752x1536' },
+          },
+          allowCustomDimensions: true,
+          maxReferenceImages: 16,
+          allowGenerateReferences: false,
+          allowMaskPng: true,
+          allowOutpaintGeometry: false,
+          allowedQualities: ['auto', 'high'],
+          allowedBackgrounds: ['auto', 'transparent'],
+          allowedModerations: ['auto'],
+          allowedOutputFormats: ['png', 'webp'],
+          allowOutputCompression: true,
+          allowUserField: true,
+          allowedAspectRatios: ['1:1', '16:9'],
+          allowWatermarkOverride: false,
+          async: null,
+        },
+        requestDefaults: {
+          defaultSize: '2K',
+          responseFormat: 'b64_json',
+        },
+        outputSpec: { fixedOutputFormat: null },
+      },
+    };
+    const ui = await mountTemplates([matrixTemplate]);
+    const cardHtml = renderToStaticMarkup(ui.view());
+    expect(cardHtml).toContain('矩阵 1K/2K');
+    expect(cardHtml).not.toContain('矩阵 1K/2K/auto');
+    expect(cardHtml).toContain('2 种比例');
+    expect(cardHtml).toContain('≤10 张');
+    expect(cardHtml).toContain('≤16 参考图');
+    expect(cardHtml).toContain('同步');
+
+    fire(button(ui.view(), '编辑'), 'onClick');
+    const modalHtml = renderToStaticMarkup(ui.modal());
+    expect(button(ui.modal(), '表单').props['aria-pressed']).toBe(true);
+    expect(modalHtml).toContain('分辨率档位 × 画幅比例像素矩阵');
+    expect(modalHtml).not.toMatch(/推荐(?:尺寸|比例|输出格式)（逗号分隔）/);
+    expect(modalHtml).not.toContain('额外放行 auto 尺寸');
+    ui.submit();
+    await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('已更新快捷配置模板'));
+    expect(ui.writes()[0]!.body).toMatchObject({
+      routeTemplate: {
+        paramSpec: { allowedSizes: ['1K', '2K'], allowedAspectRatios: ['1:1', '16:9'] },
+        requestDefaults: { defaultSize: '2K' },
+      },
+      uiHints: matrixTemplate.uiHints,
+    });
+
+    fire(button(ui.view(), '编辑'), 'onClick');
+    // Removing the defaultSize tier ('2K') must auto-sync allowedSizes and clear stale defaultSize
+    fire(
+      element(
+        ui.modal(),
+        (node) => node.type === 'button' && node.props['aria-label'] === '移除档位 2K',
+      ),
+      'onClick',
+    );
+    // Add a new tier '4K' and fill 16:9 pixel
+    fire(
+      element(
+        ui.modal(),
+        (node) => node.type === 'input' && node.props['aria-label'] === '新增分辨率档位',
+      ),
+      'onChange',
+      { target: { value: '4K' } },
+    );
+    fire(button(ui.modal(), '档位'), 'onClick');
+    fire(
+      element(
+        ui.modal(),
+        (node) => node.type === 'input' && node.props['aria-label'] === '像素 4K 16:9',
+      ),
+      'onChange',
+      { target: { value: '5504x3072' } },
+    );
+    ui.submit();
+    await vi.waitFor(() => expect(ui.writes()).toHaveLength(2));
+    const saved = ui.writes()[1]!.body as {
+      routeTemplate: {
+        paramSpec: Record<string, unknown>;
+        requestDefaults: Record<string, unknown>;
+      };
+    };
+    expect(saved.routeTemplate.paramSpec.resolutionSizeMap).toEqual({
+      '1K': { '1:1': '1024x1024', '16:9': '1376x768' },
+      '4K': { '16:9': '5504x3072' },
+    });
+    expect(saved.routeTemplate.paramSpec.allowedSizes).toEqual(['1K', '4K']);
+    expect(saved.routeTemplate.paramSpec.allowedAspectRatios).toEqual(['1:1', '16:9']);
+    expect(saved.routeTemplate.requestDefaults.defaultSize).toBeUndefined();
   });
 });
