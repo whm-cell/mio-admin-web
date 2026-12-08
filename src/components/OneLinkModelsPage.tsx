@@ -1,5 +1,5 @@
 import { RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminApi } from '../api';
 import type {
   AdminModelItem,
@@ -49,6 +49,8 @@ export function OneLinkModelsPage({
   const [probe, setProbe] = useState<ProbeInfo | null>(null);
   const [probeStatusError, setProbeStatusError] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<DiscoveryCandidateItem[]>([]);
+  const [cacheError, setCacheError] = useState<string | null>(null);
+  const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [probeBusy, setProbeBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -57,6 +59,8 @@ export function OneLinkModelsPage({
   const [recentImportedModelId, setRecentImportedModelId] = useState<string | null>(null);
   const [batchJsonOpen, setBatchJsonOpen] = useState(false);
   const [statusPreset, setStatusPreset] = useState<'' | 'upstream_missing'>('');
+  const probeRequest = useRef(0);
+  const catalogRequest = useRef(0);
 
   const loadTemplates = useCallback(async () => {
     const res = await adminApi.listTemplates();
@@ -66,10 +70,12 @@ export function OneLinkModelsPage({
   }, []);
 
   const loadProbeAndCandidates = useCallback(async () => {
+    const request = ++probeRequest.current;
     const [probeRes, candRes] = await Promise.allSettled([
       adminApi.getProbeStatus(),
       adminApi.listDiscoveryCandidates(),
     ]);
+    if (request !== probeRequest.current) return;
     if (probeRes.status === 'fulfilled') {
       setProbe(probeRes.value);
       setProbeStatusError(null);
@@ -78,10 +84,14 @@ export function OneLinkModelsPage({
     }
     if (candRes.status === 'fulfilled') {
       setCandidates(candRes.value.candidates);
+      setCacheError(null);
+    } else {
+      setCacheError(catalogErrorMessage(candRes.reason, '读取探测缓存失败'));
     }
   }, []);
 
   const loadAll = useCallback(async () => {
+    const request = ++catalogRequest.current;
     setLoading(true);
     setError(null);
     const [modelsRes, tplRes] = await Promise.allSettled([
@@ -89,13 +99,15 @@ export function OneLinkModelsPage({
       loadTemplates(),
       loadProbeAndCandidates(),
     ]);
+    if (request !== catalogRequest.current) return;
     if (modelsRes.status === 'fulfilled') {
       setAllModels(modelsRes.value.items);
       setPlatformDefaults(modelsRes.value.platformDefaults ?? null);
+      setFullCatalogError(null);
     } else {
-      setError(catalogErrorMessage(modelsRes.reason, '加载模型列表失败'));
+      setFullCatalogError(catalogErrorMessage(modelsRes.reason, '加载模型列表失败'));
     }
-    if (tplRes.status === 'rejected') {
+    if (tplRes.status === 'rejected' && modelsRes.status === 'fulfilled') {
       setError((prev) => prev ?? catalogErrorMessage(tplRes.reason, '加载快捷模板失败'));
     }
     setLoading(false);
@@ -111,6 +123,7 @@ export function OneLinkModelsPage({
   const upstreamMissingCount = onelinkModels.filter(
     (item) => item.inBenchmarkCatalog && !item.inLatestProbe,
   ).length;
+  const pageError = error ?? fullCatalogError;
 
   return (
     <div className="space-y-3">
@@ -163,6 +176,7 @@ export function OneLinkModelsPage({
         onBusyChange={setProbeBusy}
         onDiscovered={(result) => {
           setCandidates(result.candidates);
+          setCacheError(null);
           setNotice(
             `已同步 ${result.discoveredCount} 个模型（待导入 ${result.newCount}）${result.savedKey ? '，Key 已保存' : ''}`,
           );
@@ -180,12 +194,12 @@ export function OneLinkModelsPage({
         onRefreshProbeStatus={() => void loadProbeAndCandidates()}
       />
 
-      {error && (
+      {pageError && (
         <div
           role="alert"
           className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700"
         >
-          {error}
+          {pageError}
         </div>
       )}
 
@@ -235,6 +249,7 @@ export function OneLinkModelsPage({
           otherScopeItems={manualModels}
           otherScopeLabel="手动新增模型配置"
           allModels={allModels}
+          fullCatalogError={fullCatalogError}
           platformDefaults={platformDefaults}
           templates={templates}
           drivers={drivers}
@@ -261,6 +276,7 @@ export function OneLinkModelsPage({
       ) : (
         <OneLinkCandidatesPanel
           candidates={candidates}
+          cacheError={cacheError}
           categories={categories}
           templates={templates}
           busy={probeBusy || loading}

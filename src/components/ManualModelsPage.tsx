@@ -1,5 +1,5 @@
 import { Plus, RefreshCw } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminApi } from '../api';
 import type {
   AdminModelItem,
@@ -44,9 +44,11 @@ export function ManualModelsPage({
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [batchJsonOpen, setBatchJsonOpen] = useState(false);
+  const catalogRequest = useRef(0);
 
   const loadTemplates = useCallback(async () => {
     const res = await adminApi.listTemplates();
@@ -56,16 +58,19 @@ export function ManualModelsPage({
   }, []);
 
   const loadAll = useCallback(async () => {
+    const request = ++catalogRequest.current;
     setLoading(true);
     setError(null);
     const [modelsRes, tplRes] = await Promise.allSettled([adminApi.listModels(), loadTemplates()]);
+    if (request !== catalogRequest.current) return;
     if (modelsRes.status === 'fulfilled') {
       setAllModels(modelsRes.value.items);
       setPlatformDefaults(modelsRes.value.platformDefaults ?? null);
+      setFullCatalogError(null);
     } else {
-      setError(catalogErrorMessage(modelsRes.reason, '加载手动模型列表失败'));
+      setFullCatalogError(catalogErrorMessage(modelsRes.reason, '加载手动模型列表失败'));
     }
-    if (tplRes.status === 'rejected') {
+    if (tplRes.status === 'rejected' && modelsRes.status === 'fulfilled') {
       setError((prev) => prev ?? catalogErrorMessage(tplRes.reason, '加载快捷模板失败'));
     }
     setLoading(false);
@@ -77,6 +82,7 @@ export function ManualModelsPage({
 
   const manualModels = allModels.filter((item) => item.originSource === 'admin-manual');
   const onelinkModels = allModels.filter((item) => item.originSource !== 'admin-manual');
+  const pageError = error ?? fullCatalogError;
 
   return (
     <div className="space-y-3">
@@ -117,12 +123,12 @@ export function ManualModelsPage({
         </div>
       </div>
 
-      {error && (
+      {pageError && (
         <div
           role="alert"
           className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs text-rose-700"
         >
-          {error}
+          {pageError}
         </div>
       )}
 
@@ -131,6 +137,7 @@ export function ManualModelsPage({
         otherScopeItems={onelinkModels}
         otherScopeLabel="基础模型配置"
         allModels={allModels}
+        fullCatalogError={fullCatalogError}
         platformDefaults={platformDefaults}
         templates={templates}
         drivers={drivers}

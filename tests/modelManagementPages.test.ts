@@ -1,8 +1,9 @@
-import { HookFrame, button, element, fire, textContent } from './componentHarness';
+import { HookFrame, button, dialog, element, fire, textContent } from './componentHarness';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DynamicModelsPage } from '../src/components/DynamicModelsPage';
 import { ManualModelsPage } from '../src/components/ManualModelsPage';
+import { OneLinkCandidatesPanel } from '../src/components/OneLinkCandidatesPanel';
 import { OneLinkModelsPage } from '../src/components/OneLinkModelsPage';
 import type {
   AdminDynamicSceneView,
@@ -10,6 +11,7 @@ import type {
   DiscoveryCandidateItem,
   ProbeStatus,
   RouteTemplateItem,
+  TemplatesListResponse,
 } from '../src/types';
 
 const timestamp = '2026-12-07T12:00:00.000Z';
@@ -136,6 +138,12 @@ const sampleTemplate: RouteTemplateItem = {
   updatedAt: timestamp,
 };
 
+const templatesResponse: TemplatesListResponse = {
+  drivers: { chat: [], image: ['volcengine-ark-images'], video: [], audio: [] },
+  categories: ['chat', 'image', 'video', 'voice', 'music'],
+  items: [sampleTemplate],
+};
+
 const probeStatus: ProbeStatus = {
   hasSavedKey: true,
   maskedHint: 'sk-***888',
@@ -172,6 +180,14 @@ function json(body: unknown, status = 200) {
     status,
     headers: { 'Content-Type': 'application/json' },
   });
+}
+
+function pendingResponse() {
+  let finish!: (result: Response) => void;
+  const promise = new Promise<Response>((resolve) => {
+    finish = resolve;
+  });
+  return { promise, finish };
 }
 
 describe('Model Management redesigned pages', () => {
@@ -261,11 +277,7 @@ describe('Model Management redesigned pages', () => {
         });
       }
       if (method === 'GET' && path === '/templates') {
-        return json({
-          drivers: { chat: [], image: ['volcengine-ark-images'], video: [], audio: [] },
-          categories: ['chat', 'image', 'video', 'voice', 'music'],
-          items: [sampleTemplate],
-        });
+        return json(templatesResponse);
       }
       if (method === 'GET' && path === '/onelink/probe') return json(probeStatus);
       if (method === 'GET' && path === '/onelink/candidates') return json({ candidates });
@@ -347,6 +359,155 @@ describe('Model Management redesigned pages', () => {
     });
   });
 
+  it.each([
+    { imported: 2, skipped: 0, notice: '并套用' },
+    { imported: 1, skipped: 1, notice: '本批未套用' },
+    { imported: 0, skipped: 2, notice: '本批未套用' },
+  ])(
+    'publishes candidate routes only if no import was skipped ($skipped skipped)',
+    async ({ imported, skipped, notice }) => {
+      const selectedCandidates: DiscoveryCandidateItem[] = [
+        candidates[0]!,
+        { ...candidates[0]!, rawModelId: 'another-new-candidate' },
+      ];
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        if (input === '/api/v1/admin/models/import') return json({ imported, skipped, updated: 0 });
+        if (input === '/api/v1/admin/routes')
+          return json({ inserted: 2, updated: 0, unchanged: 0 });
+        throw new Error(`Unexpected request ${String(input)}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const onActionDone = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const onError = vi.fn();
+      const frame = new HookFrame();
+      const view = () =>
+        frame.render(() =>
+          OneLinkCandidatesPanel({
+            candidates: selectedCandidates,
+            cacheError: null,
+            categories: ['image'],
+            templates: [sampleTemplate],
+            busy: false,
+            onActionDone,
+            onError,
+          }),
+        );
+      fire(button(view(), '全选当前候选'), 'onClick');
+      fire(
+        element(view(), (node) => node.props['aria-label'] === '导入并套用快捷模板'),
+        'onChange',
+        { target: { value: sampleTemplate.id } },
+      );
+      fire(button(view(), '导入所选 (2)'), 'onClick');
+      await vi.waitFor(() =>
+        expect(onActionDone).toHaveBeenCalledWith(expect.stringContaining(notice)),
+      );
+      expect(onError).not.toHaveBeenCalled();
+
+      const paths = fetchMock.mock.calls.map(([input]) => input);
+      expect(paths).toEqual(
+        skipped === 0
+          ? ['/api/v1/admin/models/import', '/api/v1/admin/routes']
+          : ['/api/v1/admin/models/import'],
+      );
+      if (skipped === 0) {
+        expect(JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)).routes).toEqual(
+          selectedCandidates.map(({ rawModelId }) => ({
+            ...sampleTemplate.routeTemplate,
+            rawModelId,
+          })),
+        );
+      }
+    },
+  );
+
+  it('shows a failed candidate cache read and clears the warning after a successful refresh', async () => {
+    const readCandidates = vi
+      .fn<() => Response>()
+      .mockReturnValueOnce(
+        json({ error: { code: 'PROBE_READ_FAILED', message: '探测缓存暂不可读' } }, 503),
+      )
+      .mockReturnValue(json({ candidates }));
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (input === '/api/v1/admin/models') return json({ items: [], platformDefaults: [] });
+      if (input === '/api/v1/admin/templates') return json(templatesResponse);
+      if (input === '/api/v1/admin/onelink/probe') return json(probeStatus);
+      if (input === '/api/v1/admin/onelink/candidates') return readCandidates();
+      throw new Error(`Unexpected request ${String(input)}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const frame = new HookFrame();
+    const view = () => frame.render(() => OneLinkModelsPage({}));
+    fire(button(view(), '待导入与已忽略候选 (0)'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain('探测缓存暂不可读'));
+    expect(renderToStaticMarkup(view())).not.toContain('暂无探测缓存');
+
+    fire(button(view(), '刷新'), 'onClick');
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(view())).toContain(candidates[0]!.rawModelId),
+    );
+    expect(renderToStaticMarkup(view())).not.toContain('探测缓存暂不可读');
+  });
+
+  it('keeps a successful discovery when a pre-discovery cache read completes late', async () => {
+    const staleCache = pendingResponse();
+    const refreshedCache = pendingResponse();
+    const oldCandidate = { ...candidates[0]!, rawModelId: 'stale-candidate' };
+    const freshCandidate = { ...candidates[0]!, rawModelId: 'freshly-discovered' };
+    const readCandidates = vi
+      .fn<() => Promise<Response>>()
+      .mockReturnValueOnce(staleCache.promise)
+      .mockReturnValueOnce(refreshedCache.promise);
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+      if (input === '/api/v1/admin/models') return json({ items: [], platformDefaults: [] });
+      if (input === '/api/v1/admin/templates') return json(templatesResponse);
+      if (input === '/api/v1/admin/onelink/probe') return json(probeStatus);
+      if (input === '/api/v1/admin/onelink/candidates') return readCandidates();
+      if (input === '/api/v1/admin/onelink/discover') {
+        return json({
+          status: 'connected',
+          discoveredCount: 1,
+          newCount: 1,
+          candidates: [freshCandidate],
+        });
+      }
+      throw new Error(`Unexpected request ${String(input)}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const frame = new HookFrame();
+    const view = () => frame.render(() => OneLinkModelsPage({}));
+    fire(button(view(), '输入 Key 探测'), 'onClick');
+    fire(
+      element(view(), (node) => node.props['aria-label'] === 'OneLink API Key'),
+      'onChange',
+      {
+        target: { value: 'fixture-key' },
+      },
+    );
+    fire(
+      element(view(), (node) => node.type === 'form'),
+      'onSubmit',
+      { preventDefault() {} },
+    );
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(view())).toContain(freshCandidate.rawModelId),
+    );
+    expect(readCandidates).toHaveBeenCalledTimes(2);
+
+    const staleResponse = json({ candidates: [oldCandidate] });
+    staleCache.finish(staleResponse);
+    await vi.waitFor(() => expect(staleResponse.bodyUsed).toBe(true));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(renderToStaticMarkup(view())).toContain(freshCandidate.rawModelId);
+    expect(renderToStaticMarkup(view())).not.toContain(oldCandidate.rawModelId);
+
+    refreshedCache.finish(json({ candidates: [freshCandidate] }));
+    await vi.waitFor(() => expect(button(view(), '刷新').props.disabled).toBe(false));
+  });
+
   it('displays only manual models with sceneBindings and inLatestProbe gentle badge on ManualModelsPage', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
       const path = String(input).replace('/api/v1/admin', '');
@@ -358,11 +519,7 @@ describe('Model Management redesigned pages', () => {
         });
       }
       if (path === '/templates') {
-        return json({
-          drivers: { chat: [], image: ['volcengine-ark-images'], video: [], audio: [] },
-          categories: ['chat', 'image', 'video', 'voice', 'music'],
-          items: [sampleTemplate],
-        });
+        return json(templatesResponse);
       }
       throw new Error(`Unexpected GET ${path}`);
     });
@@ -380,4 +537,64 @@ describe('Model Management redesigned pages', () => {
     expect(html).toContain('已在 OneLink 出现');
     expect(html).toContain('仅内部超清垂直业务使用');
   });
+
+  it.each([
+    { label: 'OneLink', Page: OneLinkModelsPage },
+    { label: 'manual', Page: ManualModelsPage },
+  ])(
+    'withdraws a stale $label export on refresh failure and preserves a manual draft',
+    async ({ Page }) => {
+      const refresh = pendingResponse();
+      const readCatalog = vi
+        .fn<() => Promise<Response>>()
+        .mockResolvedValueOnce(json({ items: [onelinkModel], platformDefaults: [] }))
+        .mockReturnValueOnce(refresh.promise)
+        .mockResolvedValueOnce(json({ items: [hiddenManualModel], platformDefaults: [] }));
+      const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input) => {
+        if (input === '/api/v1/admin/models') return readCatalog();
+        if (input === '/api/v1/admin/templates') return json(templatesResponse);
+        if (input === '/api/v1/admin/onelink/probe') return json(probeStatus);
+        if (input === '/api/v1/admin/onelink/candidates') return json({ candidates });
+        throw new Error(`Unexpected request ${String(input)}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      const frame = new HookFrame();
+      const view = () => frame.render(() => Page({}));
+      const batch = () => dialog(view(), 'batch-routes-title');
+      const editor = () => element(batch(), (node) => node.type === 'textarea');
+      const openBatch = () => {
+        fire(
+          element(view(), (node) => node.props['aria-label'] === '更多操作'),
+          'onClick',
+        );
+        fire(button(view(), '批量导入/导出路由 JSON'), 'onClick');
+      };
+
+      await vi.waitFor(() => expect(button(view(), '刷新').props.disabled).toBe(false));
+      openBatch();
+      expect(JSON.parse(String(editor().props.value))).toEqual([onelinkModel.imageRoute]);
+
+      fire(button(view(), '刷新'), 'onClick');
+      expect(editor().props.value).toBe('');
+      expect(button(batch(), '校验并批量发布').props.disabled).toBe(true);
+      refresh.finish(
+        json({ error: { code: 'CATALOG_READ_FAILED', message: '目录暂不可读' } }, 503),
+      );
+      await vi.waitFor(() =>
+        expect(renderToStaticMarkup(batch())).toContain('完整目录加载失败（目录暂不可读）'),
+      );
+      expect(editor().props.value).toBe('');
+
+      const draft = JSON.stringify([onelinkModel.imageRoute]);
+      fire(editor(), 'onChange', { target: { value: draft } });
+      expect(button(batch(), '校验并批量发布').props.disabled).toBe(false);
+      fire(button(view(), '刷新'), 'onClick');
+      await vi.waitFor(() => expect(button(view(), '刷新').props.disabled).toBe(false));
+      expect(editor().props.value).toBe(draft);
+      fire(button(batch(), '关闭'), 'onClick');
+      openBatch();
+      expect(JSON.parse(String(editor().props.value))).toEqual([hiddenManualModel.imageRoute]);
+    },
+  );
 });

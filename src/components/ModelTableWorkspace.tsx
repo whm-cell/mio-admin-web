@@ -56,6 +56,7 @@ interface ModelTableWorkspaceProps {
   otherScopeItems: AdminModelItem[];
   otherScopeLabel: string;
   allModels: AdminModelItem[];
+  fullCatalogError: string | null;
   platformDefaults: AdminPlatformDefaultItem[] | null;
   templates: RouteTemplateItem[];
   drivers: TemplatesListResponse['drivers'];
@@ -81,6 +82,7 @@ export function ModelTableWorkspace({
   otherScopeItems,
   otherScopeLabel,
   allModels,
+  fullCatalogError,
   platformDefaults,
   templates,
   drivers,
@@ -479,7 +481,7 @@ export function ModelTableWorkspace({
         <BatchRoutesJsonModal
           fullItems={allModels}
           fullCatalogPending={loading}
-          fullCatalogError={null}
+          fullCatalogError={fullCatalogError}
           onClose={() => onBatchJsonOpenChange(false)}
           onPublished={(msg) => {
             onBatchJsonOpenChange(false);

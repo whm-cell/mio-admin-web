@@ -16,6 +16,7 @@ const STATE_TABS: readonly { value: CandidateStateTab; label: string }[] = [
 
 interface OneLinkCandidatesPanelProps {
   candidates: DiscoveryCandidateItem[];
+  cacheError: string | null;
   categories: Category[];
   templates: RouteTemplateItem[];
   busy: boolean;
@@ -31,6 +32,7 @@ function candidateDescription(candidate: DiscoveryCandidateItem): string {
 
 export function OneLinkCandidatesPanel({
   candidates,
+  cacheError,
   categories,
   templates,
   busy,
@@ -91,6 +93,12 @@ export function OneLinkCandidatesPanel({
         await onActionDone(
           `已导入 ${importRes.imported} 个模型（默认隐藏；跳过已存在 ${importRes.skipped} 个）`,
           singleImportedId,
+        );
+        return;
+      }
+      if (importRes.skipped > 0) {
+        await onActionDone(
+          `已导入 ${importRes.imported} 个模型，跳过已存在 ${importRes.skipped} 个。本批未套用「${tpl.label}」，请在已入库列表中核对路由。`,
         );
         return;
       }
@@ -288,117 +296,122 @@ export function OneLinkCandidatesPanel({
 
       {/* Candidate List */}
       <div className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 overflow-hidden">
-        {visible.length === 0 ? (
-          <div className="py-10 text-center text-slate-400">
-            {candidates.length === 0
-              ? '暂无探测缓存，请先在上方点击同步。'
-              : '当前筛选无候选模型。'}
-          </div>
-        ) : (
-          visible.map((item) => {
-            const description = candidateDescription(item);
-            const checked = selectedIds.has(item.rawModelId);
-            return (
-              <div
-                key={item.rawModelId}
-                className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50"
-              >
-                <label className="flex min-w-0 flex-1 items-start gap-2.5 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    aria-label={`选择候选 ${item.rawModelId}`}
-                    checked={checked}
-                    disabled={working || item.importState === 'existing'}
-                    onChange={(e) => {
-                      const next = new Set(selectedIds);
-                      if (e.target.checked) next.add(item.rawModelId);
-                      else next.delete(item.rawModelId);
-                      setSelectedIds(next);
-                    }}
-                    className="mt-0.5 size-4 accent-indigo-600"
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span
-                        className="font-mono font-semibold text-slate-900 truncate"
-                        title={item.rawModelId}
-                      >
-                        {item.rawModelId}
-                      </span>
-                      {item.suggestedVendor && (
-                        <span className="text-[11px] text-slate-500 shrink-0">
-                          {item.suggestedVendor}
+        {cacheError && (
+          <p role="alert" className="bg-rose-50 px-3.5 py-2.5 text-rose-700">
+            {cacheError}
+          </p>
+        )}
+        {visible.length === 0
+          ? !cacheError && (
+              <div className="py-10 text-center text-slate-400">
+                {candidates.length === 0
+                  ? '暂无探测缓存，请先在上方点击同步。'
+                  : '当前筛选无候选模型。'}
+              </div>
+            )
+          : visible.map((item) => {
+              const description = candidateDescription(item);
+              const checked = selectedIds.has(item.rawModelId);
+              return (
+                <div
+                  key={item.rawModelId}
+                  className="px-3.5 py-2 flex flex-wrap items-center justify-between gap-3 hover:bg-slate-50"
+                >
+                  <label className="flex min-w-0 flex-1 items-start gap-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      aria-label={`选择候选 ${item.rawModelId}`}
+                      checked={checked}
+                      disabled={working || item.importState === 'existing'}
+                      onChange={(e) => {
+                        const next = new Set(selectedIds);
+                        if (e.target.checked) next.add(item.rawModelId);
+                        else next.delete(item.rawModelId);
+                        setSelectedIds(next);
+                      }}
+                      className="mt-0.5 size-4 accent-indigo-600"
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          className="font-mono font-semibold text-slate-900 truncate"
+                          title={item.rawModelId}
+                        >
+                          {item.rawModelId}
                         </span>
-                      )}
-                      {stateTab === 'all' && item.importState !== 'new' && (
-                        <span className="text-[11px] text-slate-400 shrink-0">
-                          {item.importState === 'ignored' ? '已忽略' : '已入库'}
-                        </span>
+                        {item.suggestedVendor && (
+                          <span className="text-[11px] text-slate-500 shrink-0">
+                            {item.suggestedVendor}
+                          </span>
+                        )}
+                        {stateTab === 'all' && item.importState !== 'new' && (
+                          <span className="text-[11px] text-slate-400 shrink-0">
+                            {item.importState === 'ignored' ? '已忽略' : '已入库'}
+                          </span>
+                        )}
+                      </div>
+                      {description && (
+                        <p className="text-slate-500 truncate mt-0.5" title={description}>
+                          {description}
+                        </p>
                       )}
                     </div>
-                    {description && (
-                      <p className="text-slate-500 truncate mt-0.5" title={description}>
-                        {description}
-                      </p>
+                  </label>
+
+                  <div className="flex items-center gap-2 shrink-0">
+                    <select
+                      aria-label={`${item.rawModelId} 模型分类`}
+                      value={overrides.get(item.rawModelId) ?? item.suggestedCategory ?? ''}
+                      disabled={working || item.importState === 'existing'}
+                      onChange={(e) =>
+                        setOverrides((prev) =>
+                          new Map(prev).set(item.rawModelId, e.target.value as Category | ''),
+                        )
+                      }
+                      className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
+                    >
+                      <option value="">未分类</option>
+                      {categories.map((cat) => (
+                        <option key={cat} value={cat}>
+                          {MODEL_CATEGORY_LABELS[cat]}
+                        </option>
+                      ))}
+                    </select>
+
+                    {item.importState === 'new' && (
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={() => void handleIgnore([item.rawModelId])}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
+                      >
+                        忽略
+                      </button>
+                    )}
+                    {item.importState === 'ignored' && (
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={() => void handleUnignore([item.rawModelId])}
+                        className="px-2.5 py-1 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        恢复候选
+                      </button>
+                    )}
+                    {item.importState === 'existing' && onOpenModel && (
+                      <button
+                        type="button"
+                        disabled={working}
+                        onClick={() => onOpenModel(item.rawModelId)}
+                        className="px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
+                      >
+                        编辑
+                      </button>
                     )}
                   </div>
-                </label>
-
-                <div className="flex items-center gap-2 shrink-0">
-                  <select
-                    aria-label={`${item.rawModelId} 模型分类`}
-                    value={overrides.get(item.rawModelId) ?? item.suggestedCategory ?? ''}
-                    disabled={working || item.importState === 'existing'}
-                    onChange={(e) =>
-                      setOverrides((prev) =>
-                        new Map(prev).set(item.rawModelId, e.target.value as Category | ''),
-                      )
-                    }
-                    className="rounded-md border border-slate-300 bg-white px-2 py-1 text-xs"
-                  >
-                    <option value="">未分类</option>
-                    {categories.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {MODEL_CATEGORY_LABELS[cat]}
-                      </option>
-                    ))}
-                  </select>
-
-                  {item.importState === 'new' && (
-                    <button
-                      type="button"
-                      disabled={working}
-                      onClick={() => void handleIgnore([item.rawModelId])}
-                      className="px-2.5 py-1 rounded-md border border-slate-200 text-slate-600 hover:bg-slate-100 cursor-pointer"
-                    >
-                      忽略
-                    </button>
-                  )}
-                  {item.importState === 'ignored' && (
-                    <button
-                      type="button"
-                      disabled={working}
-                      onClick={() => void handleUnignore([item.rawModelId])}
-                      className="px-2.5 py-1 rounded-md border border-slate-200 text-slate-700 hover:bg-slate-100 cursor-pointer"
-                    >
-                      恢复候选
-                    </button>
-                  )}
-                  {item.importState === 'existing' && onOpenModel && (
-                    <button
-                      type="button"
-                      disabled={working}
-                      onClick={() => onOpenModel(item.rawModelId)}
-                      className="px-2.5 py-1 rounded-md border border-slate-300 bg-white text-slate-700 hover:bg-slate-50 font-medium cursor-pointer"
-                    >
-                      编辑
-                    </button>
-                  )}
                 </div>
-              </div>
-            );
-          })
-        )}
+              );
+            })}
       </div>
     </div>
   );
