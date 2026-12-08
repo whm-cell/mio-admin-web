@@ -10,10 +10,12 @@ import type {
   TemplatesListResponse,
 } from '../types';
 import { formatContextWindowTokens, readChatContextWindow } from './chatContextWindow';
+import { normalizeImageRouteDraft } from './ImageRouteForm';
+import { deriveMatrixBounds, readResolutionMatrix } from './ImageResolutionMatrixEditor';
 import { CatalogMenu } from './PlatformDefaultsCard';
 import { OPERATION_LABELS } from './providerOperations';
 import type { RouteDraft } from './routeFormHelpers';
-import { createScaffoldRoute, splitCsvTokens } from './routeFormHelpers';
+import { createScaffoldRoute, imageRouteChoices, splitCsvTokens } from './routeFormHelpers';
 import { RouteModalityForm } from './RouteModalityForm';
 
 type ModalityFilter = 'all' | 'chat' | 'image' | 'video' | 'voice';
@@ -70,7 +72,7 @@ function TemplateFormModal({
   const [formatsCsv, setFormatsCsv] = useState(
     (source?.uiHints.recommendedOutputFormats ?? []).join(', '),
   );
-  const [editorMode, setEditorMode] = useState<'visual' | 'json'>('json');
+  const [editorMode, setEditorMode] = useState<'visual' | 'json'>(source ? 'visual' : 'json');
   const [routeOperation, setRouteOperation] = useState<ProviderOperation>(
     source?.operation ?? 'image.generate',
   );
@@ -120,7 +122,9 @@ function TemplateFormModal({
     setFormError(null);
     let routeTemplate: RouteDraft;
     if (editorMode === 'visual' && routeDraft) {
-      routeTemplate = { ...routeDraft };
+      const visualRoute =
+        routeOperation === 'image.generate' ? normalizeImageRouteDraft(routeDraft) : routeDraft;
+      routeTemplate = { ...visualRoute };
       delete routeTemplate.rawModelId;
     } else {
       try {
@@ -165,6 +169,7 @@ function TemplateFormModal({
     await onSaved(`已${editingId ? '更新' : '新建'}快捷配置模板「${payload.label}」`);
   };
 
+  const visualImage = routeOperation === 'image.generate' && editorMode === 'visual';
   const dynamicHints = {
     sizes: splitCsvTokens(sizesCsv),
     ratios: splitCsvTokens(ratiosCsv),
@@ -250,37 +255,39 @@ function TemplateFormModal({
           />
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">推荐尺寸（逗号分隔）</label>
-            <input
-              type="text"
-              value={sizesCsv}
-              onChange={(e) => setSizesCsv(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-            />
+        {!visualImage && (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">推荐尺寸（逗号分隔）</label>
+              <input
+                type="text"
+                value={sizesCsv}
+                onChange={(e) => setSizesCsv(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">推荐比例（逗号分隔）</label>
+              <input
+                type="text"
+                value={ratiosCsv}
+                onChange={(e) => setRatiosCsv(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+              />
+            </div>
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">
+                推荐输出格式（逗号分隔）
+              </label>
+              <input
+                type="text"
+                value={formatsCsv}
+                onChange={(e) => setFormatsCsv(e.target.value)}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+              />
+            </div>
           </div>
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">推荐比例（逗号分隔）</label>
-            <input
-              type="text"
-              value={ratiosCsv}
-              onChange={(e) => setRatiosCsv(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">
-              推荐输出格式（逗号分隔）
-            </label>
-            <input
-              type="text"
-              value={formatsCsv}
-              onChange={(e) => setFormatsCsv(e.target.value)}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-            />
-          </div>
-        </div>
+        )}
 
         <div className="space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -368,6 +375,27 @@ function TemplateFormModal({
       </form>
     </div>
   );
+}
+
+function summarizeImageTemplate(routeTemplate: Record<string, unknown>): string[] {
+  const spec = (routeTemplate.paramSpec as Record<string, unknown> | undefined) ?? {};
+  const pills: string[] = [];
+  const matrix = readResolutionMatrix(spec);
+  const choices = imageRouteChoices(routeTemplate);
+  const { allowedSizes: sizes, allowedAspectRatios: ratios } = matrix
+    ? deriveMatrixBounds(matrix)
+    : {
+        allowedSizes: choices.recommendedSizes,
+        allowedAspectRatios: choices.recommendedAspectRatios,
+      };
+  if (sizes.length > 0) pills.push(`${matrix ? '矩阵 ' : ''}${sizes.join('/')}`);
+  if (ratios.length > 0) pills.push(`${ratios.length} 种比例`);
+  if (typeof spec.maxN === 'number') pills.push(`≤${spec.maxN} 张`);
+  if (typeof spec.maxReferenceImages === 'number' && spec.maxReferenceImages > 0) {
+    pills.push(`≤${spec.maxReferenceImages} 参考图`);
+  }
+  pills.push(spec.requiresAsync ? '异步' : '同步');
+  return pills;
 }
 
 export function TemplatesPage() {
@@ -493,6 +521,8 @@ export function TemplatesPage() {
           visibleTemplates.map((tpl) => {
             const chatCtx =
               tpl.operation === 'chat' ? readChatContextWindow(tpl.routeTemplate) : null;
+            const imagePills =
+              tpl.operation === 'image.generate' ? summarizeImageTemplate(tpl.routeTemplate) : [];
             const summaryLine = [tpl.vendor, tpl.driver, String(tpl.routeTemplate.submitPath ?? '')]
               .filter(Boolean)
               .join(' · ');
@@ -539,6 +569,19 @@ export function TemplatesPage() {
                       </span>
                     )}
                   </div>
+
+                  {imagePills.length > 0 && (
+                    <div className="flex flex-wrap gap-1 pt-0.5">
+                      {imagePills.map((pill) => (
+                        <span
+                          key={pill}
+                          className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-mono text-slate-600"
+                        >
+                          {pill}
+                        </span>
+                      ))}
+                    </div>
+                  )}
                 </div>
 
                 <div className="pt-2 border-t border-slate-100 flex items-center justify-end gap-1.5">

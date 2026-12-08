@@ -905,7 +905,14 @@ describe('model route drawer', () => {
     'publishes the image polling boundaries with default polling count 120 (has async spec: %s)',
     async (hasAsyncSpec) => {
       const imageRoute = declaration('image.generate');
-      const paramSpec = { ...imageRoute.paramSpec, supportedOperations: ['generate', 'edit'] };
+      const paramSpec = {
+        ...imageRoute.paramSpec,
+        maxReferenceImages: 0,
+        supportedOperations: ['generate'],
+        allowGenerateReferences: false,
+        allowMaskPng: false,
+        allowOutpaintGeometry: false,
+      };
       const ui = drawer({
         ...model,
         imageRoute: {
@@ -919,8 +926,7 @@ describe('model route drawer', () => {
       if (!hasAsyncSpec) {
         const label = element(
           ui.view(),
-          (node) =>
-            node.type === 'label' && textContent(node.props.children).includes('必传异步模式'),
+          (node) => node.type === 'label' && textContent(node.props.children).includes('异步模式'),
         );
         fire(
           element(label, (node) => node.type === 'input'),
@@ -955,11 +961,12 @@ describe('model route drawer', () => {
           body: {
             route: {
               ...imageRoute,
+              requestDefaults: {},
               paramSpec: {
                 ...paramSpec,
                 requiresAsync: true,
                 async: {
-                  operations: hasAsyncSpec ? ['generate'] : paramSpec.supportedOperations,
+                  operations: ['generate'],
                   maxQueries: 200,
                   maxAgeSeconds: 1,
                 },
@@ -1042,4 +1049,175 @@ describe('model route drawer', () => {
     expect(button(music.view(), '表单').props['aria-pressed']).toBe(true);
     expect(renderToStaticMarkup(music.view())).toContain('原厂标识');
   });
+
+  it.each([
+    { referenceCount: 0, edit: true },
+    { referenceCount: 16, edit: true },
+    { referenceCount: 4, edit: false },
+  ])(
+    'preserves or derives OpenAI capabilities with $referenceCount references (user edited: $edit)',
+    async ({ referenceCount, edit }) => {
+      const openaiRoute = {
+        rawModelId,
+        operation: 'image.generate' as const,
+        driver: 'openai-images',
+        vendor: 'openai',
+        enabled: true,
+        submitPath: '/v1/images/generations',
+        editPath: '/v1/images/edits',
+        queryPathTemplate: '/v1/images/jobs/{task_id}',
+        sourceVersion: '1',
+        paramSpec: {
+          supportedOperations: ['generate', 'edit', 'outpaint'],
+          requiresAsync: true,
+          maxN: 1,
+          allowExplicitN: false,
+          allowedSizes: ['1K'],
+          resolutionSizeMap: { '1K': { '1:1': '1024x1024' } },
+          allowCustomDimensions: false,
+          maxReferenceImages: 4,
+          allowGenerateReferences: false,
+          allowMaskPng: true,
+          allowOutpaintGeometry: true,
+          allowedQualities: ['auto'],
+          allowedBackgrounds: ['auto'],
+          allowedModerations: ['auto'],
+          allowedOutputFormats: ['png'],
+          allowOutputCompression: false,
+          allowUserField: false,
+          allowedAspectRatios: ['1:1'],
+          allowWatermarkOverride: false,
+          async: {
+            operations: ['generate', 'edit', 'outpaint'],
+            maxQueries: 30,
+            maxAgeSeconds: 600,
+          },
+        },
+        requestDefaults: { defaultSize: '1K', responseFormat: 'url' },
+        outputSpec: { fixedOutputFormat: null },
+      };
+      const frame = new HookFrame();
+      const onClose = vi.fn();
+      const onSaved = vi.fn();
+      const onTemplateSaved = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+      const props = {
+        model: { ...model, imageRoute: openaiRoute },
+        templates: [],
+        drivers: {
+          chat: ['openai-compatible'],
+          image: ['openai-images', 'volcengine-ark-images', 'kling-images', 'vidu-images'],
+          video: ['kling-videos'],
+          audio: ['minimax-audio'],
+        },
+        categories: ['chat', 'image', 'video', 'voice', 'music'] satisfies Category[],
+        catalogRefreshAlert: null,
+        onClose,
+        onSaved,
+        onTemplateSaved,
+      };
+      const view = () => frame.render(() => RouteEditorDrawer(props));
+      const fetchMock = vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(
+          new Response(JSON.stringify({ total: 1, inserted: 0, updated: 1, unchanged: 0 })),
+        );
+      vi.stubGlobal('fetch', fetchMock);
+
+      const markup = renderToStaticMarkup(view());
+      expect(markup).not.toMatch(
+        /支持操作|允许调用方指定输出张数|允许文生图带参考图|允许自定义像素尺寸|允许用户水印偏好覆盖|允许画质|允许背景|允许审核级别|可选输出格式|allowMaskPng|允许输出压缩率|允许透传 user 标识/,
+      );
+      expect(markup).toContain('异步查询模板');
+      if (edit) {
+        const maxNInput = () =>
+          element(
+            view(),
+            (node) => node.type === 'input' && node.props['aria-label'] === '最大输出张数',
+          );
+        expect(maxNInput().props).toMatchObject({ value: 1, min: 1, max: 16 });
+        expect(maxNInput().props.disabled).not.toBe(true);
+        for (const value of ['', '0', '1.5', '17']) {
+          fire(maxNInput(), 'onChange', { target: { value } });
+          expect(maxNInput().props.value).toBe(1);
+        }
+        fire(maxNInput(), 'onChange', { target: { value: '16' } });
+        expect(maxNInput().props.value).toBe(16);
+        fire(maxNInput(), 'onChange', { target: { value: '2' } });
+        fire(
+          element(
+            view(),
+            (node) => node.type === 'input' && node.props['aria-label'] === '最大参考图张数',
+          ),
+          'onChange',
+          { target: { value: String(referenceCount) } },
+        );
+        fire(
+          element(
+            view(),
+            (node) => node.type === 'input' && node.props['aria-label'] === '编辑路径',
+          ),
+          'onChange',
+          { target: { value: '/v1/images/edits-v2' } },
+        );
+        fire(
+          element(
+            view(),
+            (node) => node.type === 'select' && node.props['aria-label'] === 'OpenAI 默认返回格式',
+          ),
+          'onChange',
+          { target: { value: 'b64_json' } },
+        );
+      } else {
+        fire(button(view(), 'JSON'), 'onClick');
+        expect(JSON.parse(String(jsonField(view()).props.value))).toEqual(openaiRoute);
+        fire(button(view(), '表单'), 'onClick');
+      }
+
+      fire(button(view(), '预览差异并发布路由'), 'onClick');
+      fire(button(view(), '确认发布并写入版本历史'), 'onClick');
+      await vi.waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+      const published = (
+        JSON.parse(String(fetchMock.mock.calls[0]![1]?.body)) as {
+          route: Record<string, unknown>;
+        }
+      ).route;
+      expect(published.editPath).toBe(edit ? '/v1/images/edits-v2' : '/v1/images/edits');
+      if (edit) {
+        const operations = referenceCount > 0 ? ['generate', 'edit'] : ['generate'];
+        expect(published.paramSpec).toMatchObject({
+          supportedOperations: operations,
+          maxN: 2,
+          allowExplicitN: true,
+          maxReferenceImages: referenceCount,
+          allowGenerateReferences: false,
+          allowMaskPng: referenceCount > 0,
+          allowOutpaintGeometry: false,
+          async: { operations, maxQueries: 30, maxAgeSeconds: 600 },
+        });
+      } else {
+        expect(published).toEqual(openaiRoute);
+      }
+      expect((published.requestDefaults as Record<string, unknown>).responseFormat).toBe(
+        edit ? 'b64_json' : 'url',
+      );
+
+      // Switching driver to volcengine-ark-images shows Ark controls; switching to kling-images clears matrix & editPath
+      const driverSelect = element(
+        view(),
+        (node) => node.type === 'select' && node.props.value === 'openai-images',
+      );
+      fire(driverSelect, 'onChange', { target: { value: 'volcengine-ark-images' } });
+      expect(renderToStaticMarkup(view())).toContain('火山方舟 Ark 协议参数');
+      expect(renderToStaticMarkup(view())).toContain('分辨率档位 × 画幅比例像素矩阵');
+
+      const arkDriverSelect = element(
+        view(),
+        (node) => node.type === 'select' && node.props.value === 'volcengine-ark-images',
+      );
+      fire(arkDriverSelect, 'onChange', { target: { value: 'kling-images' } });
+      const klingHtml = renderToStaticMarkup(view());
+      expect(klingHtml).toContain('可灵 Kling 协议参数');
+      expect(klingHtml).not.toContain('分辨率档位 × 画幅比例像素矩阵');
+    },
+  );
 });
