@@ -27,6 +27,7 @@ import type {
   MonitoringData,
   MonitoringWindow,
   OneLinkAuthIntent,
+  OneLinkModelSpecItem,
   OneLinkPendingCandidate,
   PlatformDefaultUsage,
   ProbeStatus,
@@ -170,6 +171,8 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   return (await response.json()) as T;
 }
 
+export const MODEL_SPECS_BATCH_LIMIT = 20;
+
 export const adminApi = {
   me: () => request<{ admin: AdminAccount }>('/auth/me'),
 
@@ -197,6 +200,13 @@ export const adminApi = {
     request<DiscoveryResult>('/onelink/discover', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  fetchOneLinkModelSpecs: (rawModelIds: readonly string[], signal?: AbortSignal) =>
+    request<{ fetchedAt: string; items: OneLinkModelSpecItem[] }>('/onelink/model-specs', {
+      method: 'POST',
+      body: JSON.stringify({ rawModelIds }),
+      ...(signal ? { signal } : {}),
     }),
 
   listDiscoveryCandidates: () =>

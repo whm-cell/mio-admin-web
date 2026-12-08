@@ -53,6 +53,38 @@ export interface DiscoveryResult {
   candidates: DiscoveryCandidateItem[];
 }
 
+export interface OneLinkModelSpecValues {
+  contextWindow: number | null;
+  maxOutputTokens: number | null;
+  supportsVision: boolean | null;
+}
+
+export type OneLinkSpecWarning =
+  | 'MAX_OUTPUT_MISSING'
+  | 'CONTEXT_UNIT_SUSPECT'
+  | 'MAX_OUTPUT_EXCEEDS_CONTEXT'
+  | 'CHANNEL_LIMITS_DIVERGED';
+
+export type OneLinkSpecFailure =
+  | 'UPSTREAM_TIMEOUT'
+  | 'UPSTREAM_RATE_LIMITED'
+  | 'UPSTREAM_UNAVAILABLE'
+  | 'UPSTREAM_RESPONSE_INVALID';
+
+export type OneLinkAvailableSpec = OneLinkModelSpecValues & {
+  rawModelId: string;
+  status: 'ok';
+  contextRange: [number, number] | null;
+  maxOutputRange: [number, number] | null;
+  activeChannelCount: number;
+  warnings: OneLinkSpecWarning[];
+};
+
+export type OneLinkModelSpecItem =
+  | OneLinkAvailableSpec
+  | { rawModelId: string; status: 'not_found' }
+  | { rawModelId: string; status: 'failed'; errorCode: OneLinkSpecFailure };
+
 export interface AdminModelPolicy {
   userVisible: boolean;
   displayLabel: string | null;

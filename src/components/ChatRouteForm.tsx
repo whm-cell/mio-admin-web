@@ -1,11 +1,25 @@
+import { useEffect, useRef, useState } from 'react';
+import { adminApi, ApiClientError } from '../api';
+import type {
+  OneLinkModelSpecItem,
+  OneLinkModelSpecValues,
+  OneLinkSpecFailure,
+  OneLinkSpecWarning,
+} from '../types';
 import { CHAT_CONTEXT_WINDOW_SHORTCUTS, readChatContextWindow } from './chatContextWindow';
 import type { RouteDraft } from './routeFormHelpers';
 import { validateChatOutputBudget } from './routeFormHelpers';
+
+export interface ChatSpecPull {
+  rawModelId: string;
+  onApply: (expected: RouteDraft, next: RouteDraft) => void;
+}
 
 interface ChatRouteFormProps {
   routeDraft: RouteDraft;
   drivers: string[];
   onChange: (next: RouteDraft) => void;
+  specPull?: ChatSpecPull;
 }
 
 const REASONING_EFFORTS = ['low', 'medium', 'high'] as const;
@@ -17,14 +31,157 @@ const VISION_BUDGET_FIELDS = [
   { key: 'requestImageMaxBytes', label: '单图最大字节 (1..10485760)', max: 10_485_760 },
 ] as const;
 
-export function ChatRouteForm({ routeDraft, drivers, onChange }: ChatRouteFormProps) {
-  const capabilityMetadata =
-    (routeDraft.capabilityMetadata as Record<string, unknown> | undefined) ?? {};
+const SPEC_FAILURE_LABELS: Record<OneLinkSpecFailure, string> = {
+  UPSTREAM_TIMEOUT: 'OneLink 响应超时，请稍后再试。',
+  UPSTREAM_RATE_LIMITED: 'OneLink 访问过于频繁，请稍后再试。',
+  UPSTREAM_UNAVAILABLE: 'OneLink 暂不可用，请稍后再试。',
+  UPSTREAM_RESPONSE_INVALID: 'OneLink 返回的规格有误，请核对官网。',
+};
+
+export const SPEC_WARNING_LABELS: Record<OneLinkSpecWarning, string> = {
+  MAX_OUTPUT_MISSING: '未提供最大输出上限。',
+  CONTEXT_UNIT_SUSPECT: '上下文窗口为正数且不超过 8 千，单位疑似有误。',
+  MAX_OUTPUT_EXCEEDS_CONTEXT: '最大输出超过上下文窗口，请核对。',
+  CHANNEL_LIMITS_DIVERGED: '线路额度不同，建议采用较小值。',
+};
+
+export function modelSpecFailure(item: Exclude<OneLinkModelSpecItem, { status: 'ok' }>): string {
+  return item.status === 'not_found'
+    ? 'OneLink 未找到该型号的公开规格。'
+    : SPEC_FAILURE_LABELS[item.errorCode];
+}
+
+export function modelSpecRequestError(error: unknown, fallback: string): string {
+  if (error instanceof ApiClientError) {
+    if (error.status === 401) return '管理员会话已失效，请重新登录。';
+    if (error.status === 403) return '当前页面无法访问此管理接口。';
+    if (error.status === 429) return '请求过于频繁，请稍后再试。';
+    if (error.code === 'ROUTE_INVALID') return '路由校验失败，请核对待发布的规格。';
+  }
+  return fallback;
+}
+
+export function readChatCapabilities(route: Record<string, unknown>): Record<string, unknown> {
+  const meta = route.capabilityMetadata;
+  return meta && typeof meta === 'object' && !Array.isArray(meta)
+    ? (meta as Record<string, unknown>)
+    : {};
+}
+
+export function hasChatImageBudget(route: Record<string, unknown>): boolean {
+  const meta = readChatCapabilities(route);
+  return VISION_BUDGET_FIELDS.some(({ key }) => Object.hasOwn(meta, key));
+}
+
+export function chatSupportsVision(meta: Record<string, unknown>): boolean {
+  return Array.isArray(meta.inputModalities) && meta.inputModalities.includes('image');
+}
+
+function setVisionCapability(meta: Record<string, unknown>, enabled: boolean) {
+  meta.inputModalities = enabled ? ['text', 'image'] : ['text'];
+  if (!enabled) {
+    for (const { key } of VISION_BUDGET_FIELDS) delete meta[key];
+  }
+}
+
+export function applyChatModelSpecs(route: RouteDraft, specs: OneLinkModelSpecValues): RouteDraft {
+  const { contextWindow, maxOutputTokens, supportsVision } = specs;
+  if (contextWindow === null && maxOutputTokens === null && supportsVision === null) return route;
+  const capabilityMetadata = { ...readChatCapabilities(route) };
+  if (contextWindow !== null) capabilityMetadata.contextWindow = contextWindow;
+  if (maxOutputTokens !== null) capabilityMetadata.maxOutputTokens = maxOutputTokens;
+  if (supportsVision !== null) setVisionCapability(capabilityMetadata, supportsVision);
+  return { ...route, capabilityMetadata };
+}
+
+export function formatSpecRange(range: [number, number]): string {
+  return range.map((value) => value.toLocaleString('zh-CN')).join('–');
+}
+
+function ChatModelSpecsAction({
+  rawModelId,
+  routeDraft,
+  onApply,
+}: ChatSpecPull & { routeDraft: RouteDraft }) {
+  const request = useRef<AbortController | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<RouteDraft | null>(null);
+  const [feedback, setFeedback] = useState<{ message: string; failed?: boolean } | null>(null);
+  const loading = pendingDraft === routeDraft;
+
+  useEffect(
+    () => () => {
+      request.current?.abort();
+      request.current = null;
+    },
+    [rawModelId, routeDraft],
+  );
+
+  async function loadSpecs() {
+    if (request.current) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setPendingDraft(routeDraft);
+    setFeedback(null);
+    try {
+      const {
+        items: [spec],
+      } = await adminApi.fetchOneLinkModelSpecs([rawModelId], controller.signal);
+      if (controller.signal.aborted) return;
+      if (spec.status !== 'ok') {
+        setFeedback({ message: modelSpecFailure(spec), failed: true });
+        return;
+      }
+      const next = applyChatModelSpecs(routeDraft, spec);
+      if (next !== routeDraft) onApply(routeDraft, next);
+      const warnings = spec.warnings.map((warning) => SPEC_WARNING_LABELS[warning]);
+      const ranges = [
+        spec.contextRange && `上下文 ${formatSpecRange(spec.contextRange)}`,
+        spec.maxOutputRange && `最大输出 ${formatSpecRange(spec.maxOutputRange)}`,
+      ].filter(Boolean);
+      const outcome = next === routeDraft ? '未提供可预填的规格。' : '已将规格建议填入草稿。';
+      setFeedback({ message: [...warnings, ...ranges].join(' ') || outcome });
+    } catch (error) {
+      if (!controller.signal.aborted) {
+        setFeedback({
+          message: modelSpecRequestError(error, '规格拉取失败，请稍后再试。'),
+          failed: true,
+        });
+      }
+    } finally {
+      if (request.current === controller) {
+        request.current = null;
+        setPendingDraft(null);
+      }
+    }
+  }
+
+  const message = loading ? '正在拉取规格…' : feedback?.message;
+  return (
+    <div className="flex min-w-0 items-center gap-2">
+      <button
+        type="button"
+        disabled={loading}
+        onClick={() => void loadSpecs()}
+        className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 enabled:cursor-pointer disabled:opacity-60"
+      >
+        从 OneLink 拉取规格
+      </button>
+      <span
+        role="status"
+        title={message}
+        className={`min-w-0 truncate leading-5 ${feedback?.failed && !loading ? 'text-rose-700' : 'text-slate-600'}`}
+      >
+        {message}
+      </span>
+    </div>
+  );
+}
+
+export function ChatRouteForm({ routeDraft, drivers, onChange, specPull }: ChatRouteFormProps) {
+  const capabilityMetadata = readChatCapabilities(routeDraft);
   const chatContextWindow = readChatContextWindow(routeDraft);
   const chatBudgetError = validateChatOutputBudget(routeDraft);
-  const hasVision =
-    Array.isArray(capabilityMetadata.inputModalities) &&
-    capabilityMetadata.inputModalities.includes('image');
+  const hasVision = chatSupportsVision(capabilityMetadata);
   const reasoning = capabilityMetadata.reasoning as
     { supported?: boolean; efforts?: string[] } | undefined;
   const reasoningSupported = reasoning?.supported === true;
@@ -117,6 +274,9 @@ export function ChatRouteForm({ routeDraft, drivers, onChange }: ChatRouteFormPr
       </div>
 
       <div className="space-y-3 pt-3 border-t border-slate-100">
+        {specPull && (
+          <ChatModelSpecsAction key={specPull.rawModelId} routeDraft={routeDraft} {...specPull} />
+        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
             <label
@@ -160,8 +320,14 @@ export function ChatRouteForm({ routeDraft, drivers, onChange }: ChatRouteFormPr
             </p>
           </div>
           <div>
-            <label className="block font-medium text-slate-700 mb-1">上下文窗口（可选）</label>
+            <label
+              htmlFor="route-chat-context-window"
+              className="block font-medium text-slate-700 mb-1"
+            >
+              上下文窗口（可选）
+            </label>
             <input
+              id="route-chat-context-window"
               type="number"
               min={1}
               value={
@@ -222,14 +388,7 @@ export function ChatRouteForm({ routeDraft, drivers, onChange }: ChatRouteFormPr
               <input
                 type="checkbox"
                 checked={hasVision}
-                onChange={(e) =>
-                  updateMeta((next) => {
-                    next.inputModalities = e.target.checked ? ['text', 'image'] : ['text'];
-                    if (!e.target.checked) {
-                      for (const field of VISION_BUDGET_FIELDS) delete next[field.key];
-                    }
-                  })
-                }
+                onChange={(e) => updateMeta((next) => setVisionCapability(next, e.target.checked))}
                 className="h-4 w-4 rounded border-slate-300 text-indigo-600"
               />
               <span>支持视觉图片输入</span>

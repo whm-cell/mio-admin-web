@@ -6,6 +6,7 @@ import type {
   DramaSettings,
   DramaSettingsUpdate,
   GlobalSettingsResponse,
+  OneLinkModelSpecItem,
   UpdateGlobalSettingsInput,
 } from '../src/types';
 
@@ -64,6 +65,45 @@ describe('adminApi', () => {
     expect(new Headers(loginInit?.headers).get('Content-Type')).toBe('application/json');
     expect(loginInit?.body).toBe(
       JSON.stringify({ username: 'miioo_admin', password: 'password123' }),
+    );
+  });
+
+  it('requests exact OneLink model IDs with the admin session and returns the three spec states', async () => {
+    const ids = ['Acme/Prompt-v2', 'known-missing', 'rate-limited'];
+    const response = {
+      fetchedAt: '2026-12-08T02:00:00Z',
+      items: [
+        {
+          rawModelId: ids[0]!,
+          status: 'ok',
+          contextWindow: 128_000,
+          maxOutputTokens: null,
+          supportsVision: false,
+          contextRange: [128_000, 256_000],
+          maxOutputRange: null,
+          activeChannelCount: 2,
+          warnings: ['CHANNEL_LIMITS_DIVERGED', 'MAX_OUTPUT_MISSING'],
+        },
+        { rawModelId: ids[1]!, status: 'not_found' },
+        { rawModelId: ids[2]!, status: 'failed', errorCode: 'UPSTREAM_RATE_LIMITED' },
+      ] satisfies OneLinkModelSpecItem[],
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(response));
+    const signal = new AbortController().signal;
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.fetchOneLinkModelSpecs(ids, signal)).resolves.toEqual(response);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/admin/onelink/model-specs',
+      expect.objectContaining({
+        method: 'POST',
+        credentials: 'include',
+        signal,
+        body: JSON.stringify({ rawModelIds: ids }),
+      }),
+    );
+    expect(new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get('content-type')).toBe(
+      'application/json',
     );
   });
 

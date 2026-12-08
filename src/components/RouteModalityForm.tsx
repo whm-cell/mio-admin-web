@@ -1,6 +1,7 @@
 import type { ProviderOperation } from '../types';
 import { AudioRouteForm } from './AudioRouteForm';
 import { ChatRouteForm } from './ChatRouteForm';
+import type { ChatSpecPull } from './ChatRouteForm';
 import { ImageRouteForm } from './ImageRouteForm';
 import type { RouteDraft, RouteFormDrivers } from './routeFormHelpers';
 import { VideoRouteForm } from './VideoRouteForm';
@@ -15,6 +16,7 @@ interface RouteModalityFormProps {
     formats: string[];
   };
   onChange: (next: RouteDraft) => void;
+  specPull?: ChatSpecPull;
 }
 
 export function RouteModalityForm({
@@ -23,11 +25,17 @@ export function RouteModalityForm({
   drivers,
   dynamicUiHints,
   onChange,
+  specPull,
 }: RouteModalityFormProps) {
   return (
     <div className="space-y-4 text-xs">
       {operation === 'chat' && (
-        <ChatRouteForm routeDraft={routeDraft} drivers={drivers.chat} onChange={onChange} />
+        <ChatRouteForm
+          routeDraft={routeDraft}
+          drivers={drivers.chat}
+          onChange={onChange}
+          specPull={specPull}
+        />
       )}
       {operation === 'image.generate' && (
         <ImageRouteForm
