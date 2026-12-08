@@ -319,7 +319,11 @@ export const adminApi = {
       body: JSON.stringify({ route, ...(summary ? { summary } : {}) }),
     }),
 
-  publishBatchRoutes: (routes: unknown[], summary?: string) =>
+  publishBatchRoutes: (
+    routes: unknown[],
+    summary?: string,
+    expectedDeclarationVersions?: readonly number[],
+  ) =>
     request<{
       total: number;
       inserted: number;
@@ -327,7 +331,11 @@ export const adminApi = {
       unchanged: number;
     }>('/routes', {
       method: 'POST',
-      body: JSON.stringify({ routes, ...(summary ? { summary } : {}) }),
+      body: JSON.stringify({
+        routes,
+        ...(summary ? { summary } : {}),
+        expectedDeclarationVersions,
+      }),
     }),
 
   deleteRoute: (rawModelId: string, operation: ProviderOperation, summary?: string) =>

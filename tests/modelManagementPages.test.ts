@@ -184,27 +184,35 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function pendingResponse() {
-  let finish!: (result: Response) => void;
-  const promise = new Promise<Response>((resolve) => {
+function pendingResponse<T = Response>() {
+  let finish!: (result: T) => void;
+  const promise = new Promise<T>((resolve) => {
     finish = resolve;
   });
   return { promise, finish };
 }
 
-function makeChatModel(rawModelId: string, metadata: Record<string, unknown> = {}) {
+function makeChatModel(
+  rawModelId: string,
+  metadata: Record<string, unknown> = {},
+  declarationVersion = 1,
+) {
+  const routeIdentity = {
+    vendor: 'fixture-provider',
+    driver: 'fixture-chat-driver',
+    enabled: false,
+  };
   return makeModel({
     rawModelId,
     category: 'chat',
     imageRoute: null,
     imageRouteMeta: null,
+    chatRouteMeta: { ...routeIdentity, declarationVersion, updatedAt: timestamp },
     chatRoute: {
+      ...routeIdentity,
       rawModelId,
       operation: 'chat',
-      vendor: 'fixture-provider',
-      driver: 'fixture-chat-driver',
       submitPath: '/fixture/chat',
-      enabled: false,
       sourceKind: 'protocol-reference',
       source: 'existing source',
       sourceVersion: 'existing revision',
@@ -220,7 +228,7 @@ function makeChatModel(rawModelId: string, metadata: Record<string, unknown> = {
   });
 }
 
-function specsWorkspace(items: AdminModelItem[]) {
+function specsWorkspace(items: AdminModelItem[], page = { loading: false }) {
   const frame = new HookFrame();
   const onRefreshAll = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
   const onNotice = vi.fn();
@@ -236,7 +244,7 @@ function specsWorkspace(items: AdminModelItem[]) {
         templates: [],
         drivers: templatesResponse.drivers,
         categories: templatesResponse.categories,
-        loading: false,
+        loading: page.loading,
         editingModelId: null,
         onEditingModelIdChange: vi.fn(),
         onRefreshAll,
@@ -254,11 +262,12 @@ describe('Model Management redesigned pages', () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it('previews old and suggested specs, skips questionable rows and atomically publishes the confirmed edits', async () => {
-    const clean = makeChatModel('spec-clean');
-    const dirty = makeChatModel('spec-dirty', {
-      inputModalities: ['text', 'image'],
-      maxRequestImages: 4,
-    });
+    const clean = makeChatModel('spec-clean', {}, 9);
+    const dirty = makeChatModel(
+      'spec-dirty',
+      { inputModalities: ['text', 'image'], maxRequestImages: 4 },
+      17,
+    );
     const limited = makeChatModel('spec-limits');
     const failed = makeChatModel('spec-failed');
     const absent = makeChatModel('spec-absent');
@@ -373,7 +382,9 @@ describe('Model Management redesigned pages', () => {
     expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/v1/admin/routes');
     const requestBody = JSON.parse(String(fetchMock.mock.calls[1]?.[1]?.body)) as {
       routes: Record<string, unknown>[];
+      expectedDeclarationVersions: number[];
     };
+    expect(requestBody.expectedDeclarationVersions).toEqual([9, 17]);
     expect(requestBody.routes).toEqual([
       {
         ...clean.chatRoute,
@@ -402,6 +413,94 @@ describe('Model Management redesigned pages', () => {
     );
     expect(ui.onRefreshAll).toHaveBeenCalledOnce();
     expect(renderToStaticMarkup(ui.view())).not.toContain('批量拉取 OneLink 规格');
+  });
+
+  it('blocks a stale preview after a route conflict and republishes only after a fresh confirmation', async () => {
+    const original = makeChatModel('spec-target', {}, 3);
+    const newer = makeChatModel(original.rawModelId, { contextWindow: 192_000 }, 8);
+    newer.chatRoute!.driver = 'new-chat-driver';
+    newer.chatRouteMeta!.driver = 'new-chat-driver';
+    const records = [original];
+    const page = { loading: false };
+    const refresh = pendingResponse<AdminModelItem>();
+    const spec = {
+      rawModelId: original.rawModelId,
+      status: 'ok',
+      contextWindow: 256_000,
+      maxOutputTokens: 32_000,
+      supportsVision: null,
+      contextRange: null,
+      maxOutputRange: null,
+      activeChannelCount: 1,
+      warnings: [],
+    } satisfies OneLinkModelSpecItem;
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(json({ fetchedAt: timestamp, items: [spec] }))
+      .mockResolvedValueOnce(json({ error: { code: 'ROUTE_REVISION_CONFLICT' } }, 409))
+      .mockResolvedValueOnce(json({ fetchedAt: timestamp, items: [spec] }))
+      .mockResolvedValueOnce(json({ total: 1, updated: 1, unchanged: 0, inserted: 0 }));
+    vi.stubGlobal('fetch', fetchMock);
+    const ui = specsWorkspace(records, page);
+    ui.onRefreshAll.mockImplementationOnce(async () => {
+      page.loading = true;
+      records[0] = await refresh.promise;
+      page.loading = false;
+    });
+
+    const preview = () => dialog(ui.view(), 'batch-fetch-specs-title');
+    const submit = () =>
+      fire(
+        element(preview(), (node) => node.type === 'form'),
+        'onSubmit',
+        { preventDefault() {} },
+      );
+    const requestBody = (index: number) =>
+      JSON.parse(String(fetchMock.mock.calls[index]?.[1]?.body));
+    fire(
+      element(ui.view(), (node) => node.props['aria-label'] === '选择 spec-target'),
+      'onChange',
+      {
+        target: { checked: true },
+      },
+    );
+    fire(button(ui.view(), '拉取 OneLink 规格'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(preview())).toContain('原值 128,000'));
+    submit();
+
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(preview())).toContain('预览期间模型路由已变更，本批未发布'),
+    );
+    expect(requestBody(1)).toMatchObject({ expectedDeclarationVersions: [3] });
+    expect(button(preview(), '确认发布（1 条）').props.disabled).toBe(true);
+    submit();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(ui.onNotice).not.toHaveBeenCalled();
+
+    fire(button(preview(), '关闭并刷新模型'), 'onClick');
+    expect(ui.onRefreshAll).toHaveBeenCalledOnce();
+    const trigger = () => button(ui.view(), '拉取 OneLink 规格');
+    expect(trigger().props.disabled).toBe(true);
+    fire(trigger(), 'onClick');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    refresh.finish(newer);
+    await vi.waitFor(() => expect(trigger().props.disabled).toBe(false));
+
+    fire(trigger(), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(preview())).toContain('原值 192,000'));
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    submit();
+    await vi.waitFor(() => expect(ui.onNotice).toHaveBeenCalledOnce());
+    expect(requestBody(3)).toMatchObject({
+      expectedDeclarationVersions: [8],
+      routes: [{ rawModelId: original.rawModelId, driver: 'new-chat-driver' }],
+    });
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/admin/onelink/model-specs',
+      '/api/v1/admin/routes',
+      '/api/v1/admin/onelink/model-specs',
+      '/api/v1/admin/routes',
+    ]);
   });
 
   it('cancels a pending preview and shows a request failure without reusing late data or publishing', async () => {

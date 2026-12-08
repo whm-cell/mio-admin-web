@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { adminApi, MODEL_SPECS_BATCH_LIMIT } from '../api';
+import { adminApi, ApiClientError, MODEL_SPECS_BATCH_LIMIT } from '../api';
 import type { AdminModelItem, OneLinkAvailableSpec, OneLinkModelSpecItem } from '../types';
 import {
   applyChatModelSpecs,
@@ -24,10 +24,12 @@ import { validateChatOutputBudget } from './routeFormHelpers';
 
 export type BatchSpecsTarget = Pick<AdminModelItem, 'rawModelId'> & {
   chatRoute: NonNullable<AdminModelItem['chatRoute']>;
+  chatRouteMeta: NonNullable<AdminModelItem['chatRouteMeta']>;
 };
 
 interface SpecRow {
   route: RouteDraft;
+  declarationVersion: number;
   rawModelId: string;
   spec: OneLinkModelSpecItem;
   selected: boolean;
@@ -75,12 +77,13 @@ function prepareRow(row: SpecRow): { route: RouteDraft | null; error: string | n
 }
 
 function makeRows(targets: BatchSpecsTarget[], items: OneLinkModelSpecItem[]): SpecRow[] {
-  return targets.map(({ rawModelId, chatRoute }, index) => {
+  return targets.map(({ rawModelId, chatRoute, chatRouteMeta }, index) => {
     const spec = items[index];
     const available = spec.status === 'ok' ? spec : undefined;
     const row: SpecRow = {
       rawModelId,
       route: { ...chatRoute, rawModelId, operation: 'chat' },
+      declarationVersion: chatRouteMeta.declarationVersion,
       spec,
       selected: false,
       context: available?.contextWindow?.toString() ?? '',
@@ -214,24 +217,29 @@ function BatchSpecsDialog({
   onChange,
   onClose,
   onPublished,
+  onRefreshCatalog,
 }: {
   preview: Preview;
   onChange: (rows: SpecRow[]) => void;
   onClose: () => void;
   onPublished: (message: string) => void;
+  onRefreshCatalog: () => Promise<void>;
 }) {
   const inFlight = useRef(false);
   const [publishing, setPublishing] = useState(false);
-  const [submitError, setSubmitError] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<{ message: string; stale: boolean } | null>(null);
+  const stale = submitError?.stale === true;
   const close = () => {
-    if (!inFlight.current) onClose();
+    if (inFlight.current) return;
+    onClose();
+    if (stale) void onRefreshCatalog();
   };
   const dialogProps = useCatalogDialog(titleId, close, publishing, 'max-w-5xl');
   const rows = preview.status === 'ready' ? preview.rows : [];
   const entries = rows.map((row) => ({ row, ...prepareRow(row) }));
   const selected = entries.filter(({ row }) => row.selected);
   const routes = selected.flatMap(({ route }) => (route ? [route] : []));
-  const canPublish = routes.length > 0 && routes.length === selected.length;
+  const canPublish = !stale && routes.length > 0 && routes.length === selected.length;
 
   async function publish(event: FormEvent) {
     event.preventDefault();
@@ -243,12 +251,19 @@ function BatchSpecsDialog({
       const result = await adminApi.publishBatchRoutes(
         routes,
         `批量发布 ${routes.length} 条 OneLink 规格`,
+        selected.map(({ row }) => row.declarationVersion),
       );
       onPublished(
         `已发布 OneLink 规格，更新 ${result.updated} 条，未变化 ${result.unchanged} 条。`,
       );
     } catch (error) {
-      setSubmitError(modelSpecRequestError(error, '批量发布失败，请核对规格后重试。'));
+      const conflict = error instanceof ApiClientError && error.code === 'ROUTE_REVISION_CONFLICT';
+      setSubmitError({
+        stale: conflict,
+        message: conflict
+          ? '预览期间模型路由已变更，本批未发布。请关闭并刷新模型，再重新拉取规格。'
+          : modelSpecRequestError(error, '批量发布失败，请核对规格后重试。'),
+      });
     } finally {
       inFlight.current = false;
       setPublishing(false);
@@ -284,7 +299,7 @@ function BatchSpecsDialog({
         )}
         {preview.status === 'ready' && (
           <fieldset
-            disabled={publishing}
+            disabled={publishing || stale}
             className="overflow-x-auto rounded-lg border border-slate-200"
           >
             <table className="w-full min-w-[48rem] table-fixed text-left text-xs">
@@ -333,12 +348,12 @@ function BatchSpecsDialog({
         )}
         {submitError && (
           <p role="alert" className="text-rose-700">
-            {submitError}
+            {submitError.message}
           </p>
         )}
         <footer className="flex justify-end gap-2">
           <button type="button" disabled={publishing} onClick={close} className={buttonClass}>
-            取消
+            {stale ? '关闭并刷新模型' : '取消'}
           </button>
           {preview.status === 'ready' && (
             <button
@@ -357,10 +372,14 @@ function BatchSpecsDialog({
 
 export function BatchFetchSpecsModal({
   targets,
+  disabled,
   onPublished,
+  onRefreshCatalog,
 }: {
   targets: BatchSpecsTarget[];
+  disabled: boolean;
   onPublished: (message: string) => void;
+  onRefreshCatalog: () => Promise<void>;
 }) {
   const [preview, setPreview] = useState<Preview | null>(null);
   const request = useRef<AbortController | null>(null);
@@ -374,7 +393,7 @@ export function BatchFetchSpecsModal({
   };
 
   async function fetchSpecs() {
-    if (overLimit || targets.length === 0 || request.current || preview) return;
+    if (disabled || overLimit || targets.length === 0 || request.current || preview) return;
     const controller = new AbortController();
     request.current = controller;
     setPreview({ status: 'loading' });
@@ -399,7 +418,7 @@ export function BatchFetchSpecsModal({
     <>
       <button
         type="button"
-        disabled={overLimit || !!preview}
+        disabled={disabled || overLimit || !!preview}
         onClick={() => void fetchSpecs()}
         className={buttonClass}
       >
@@ -414,6 +433,7 @@ export function BatchFetchSpecsModal({
         <BatchSpecsDialog
           preview={preview}
           onClose={close}
+          onRefreshCatalog={onRefreshCatalog}
           onChange={(rows) => setPreview({ status: 'ready', rows })}
           onPublished={(message) => {
             close();
