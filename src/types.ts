@@ -79,13 +79,49 @@ export interface AudioRouteView {
   readonly updatedAt: string;
 }
 
+export type ModelOriginSource = 'onelink-import' | 'admin-manual' | 'route-import';
+
+export interface AdminModelSceneBindingRef {
+  sceneKey: string;
+  label: string;
+  role: 'primary' | 'fallback';
+  priority: number;
+  enabled: boolean;
+}
+
+export interface AdminDynamicSceneModelState {
+  rawModelId: string;
+  displayLabel: string | null;
+  originSource: ModelOriginSource | null;
+  userVisible: boolean;
+  inLatestProbe: boolean;
+  status: 'ready' | 'unavailable';
+  reason?: string;
+}
+
+export interface AdminDynamicSceneView {
+  sceneKey: string;
+  label: string;
+  domain: 'image' | 'video' | 'chat' | 'voice';
+  requiredOperation: ProviderOperation;
+  consumerStatus: 'pending_consumer' | 'active';
+  description: string;
+  enabled: boolean;
+  revision: number;
+  primaryModelId: string | null;
+  fallbackModelIds: string[];
+  modelStates: AdminDynamicSceneModelState[];
+  updatedBy: string | null;
+  updatedAt: string | null;
+}
+
 export interface AdminModelItem {
   rawModelId: string;
   displayLabel: string | null;
   vendorLabel: string | null;
   category: Category | null;
   description: string | null;
-  originSource: 'onelink-import' | 'admin-manual' | 'route-import';
+  originSource: ModelOriginSource;
   inBenchmarkCatalog: boolean;
   inLatestProbe: boolean;
   benchmarkMetadata: Record<string, unknown> | null;
@@ -102,6 +138,7 @@ export interface AdminModelItem {
   chatRouteMeta: RouteMeta | null;
   imageRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
   videoRouteMeta: (RouteMeta & { runtimeAvailable?: boolean }) | null;
+  sceneBindings?: AdminModelSceneBindingRef[];
   createdAt: string;
   updatedAt: string;
 }

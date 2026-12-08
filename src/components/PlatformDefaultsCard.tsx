@@ -103,7 +103,7 @@ export function PlatformDefaultBadges({ item, platformDefaults }: PlatformDefaul
   ).map(({ usage, label }) => (
     <span
       key={usage}
-      className="px-2 py-0.5 rounded bg-indigo-100 text-indigo-800 text-[11px] font-medium"
+      className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-100 text-slate-700 text-[11px] font-medium"
     >
       平台默认 · {label}
     </span>
@@ -271,7 +271,7 @@ export function PlatformDefaultsCard({
     <section
       aria-labelledby="platform-defaults-title"
       aria-busy={saving}
-      className="@container min-w-0 space-y-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5 shadow-2xs"
+      className="@container min-w-0 space-y-2 rounded-xl border border-slate-200 bg-white px-3 py-2.5"
     >
       <div className="flex h-5 min-w-0 items-center gap-3">
         <h2 id="platform-defaults-title" className="shrink-0 text-sm font-semibold text-slate-900">
@@ -602,11 +602,14 @@ interface CatalogRowProps {
   visibilityPending: boolean;
   selected: boolean | undefined;
   selectionDisabled: boolean;
+  selectionMode?: 'chat' | 'all';
   onSelect: (checked: boolean) => void;
   onEdit: () => void;
   onDelete: () => void;
   onVisibility: () => void;
   onDefaultChange: (usage: PlatformDefaultUsage, rawModelId: string | null) => Promise<boolean>;
+  onOpenRevisions?: () => void;
+  onCopyModel?: () => void;
 }
 
 export function CatalogRow({
@@ -616,11 +619,14 @@ export function CatalogRow({
   visibilityPending,
   selected,
   selectionDisabled,
+  selectionMode = 'chat',
   onSelect,
   onEdit,
   onDelete,
   onVisibility,
   onDefaultChange,
+  onOpenRevisions,
+  onCopyModel,
 }: CatalogRowProps) {
   const { rawModelId, benchmarkMetadata, policy } = item;
   const description =
@@ -650,7 +656,7 @@ export function CatalogRow({
     <tr className="hover:bg-slate-50">
       {selected !== undefined && (
         <td className="py-3 pl-3 align-top">
-          {item.chatRoute && (
+          {(selectionMode === 'all' || item.chatRoute) && (
             <input
               type="checkbox"
               aria-label={`选择 ${rawModelId}`}
@@ -664,13 +670,39 @@ export function CatalogRow({
       )}
       <td className={cell}>
         <div className="flex flex-wrap items-center gap-1.5">
-          <span
-            title={rawModelId}
-            className="max-w-full min-w-0 truncate font-mono font-semibold text-slate-900"
+          <button
+            type="button"
+            onClick={onEdit}
+            title={`打开 ${rawModelId} 配置抽屉`}
+            className="max-w-full min-w-0 truncate text-left font-mono font-semibold text-slate-900 hover:text-indigo-700 hover:underline focus-visible:outline-indigo-500 cursor-pointer"
           >
             {rawModelId}
-          </span>
+          </button>
           <PlatformDefaultBadges item={item} platformDefaults={platformDefaults} />
+          {(item.sceneBindings ?? []).map((binding) => (
+            <span
+              key={`${binding.sceneKey}-${binding.priority}`}
+              className={`px-1.5 py-0.5 rounded border text-[11px] font-medium ${
+                binding.enabled
+                  ? 'border-slate-200 bg-slate-100 text-slate-700'
+                  : 'border-slate-200 bg-white text-slate-500'
+              }`}
+            >
+              {binding.label} · {binding.role === 'primary' ? '主' : `降#${binding.priority}`}
+            </span>
+          ))}
+          {item.originSource !== 'admin-manual' &&
+            item.inBenchmarkCatalog &&
+            !item.inLatestProbe && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[11px] font-medium">
+                上游已消失
+              </span>
+            )}
+          {item.originSource === 'admin-manual' && item.inLatestProbe && (
+            <span className="px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-slate-600 text-[11px]">
+              已在 OneLink 出现
+            </span>
+          )}
         </div>
         <p title={modelDetails} className="mt-0.5 truncate text-slate-600">
           {modelDetails}
@@ -728,6 +760,8 @@ export function CatalogRow({
                 disabled: savingDefault,
                 onSelect: () => void onDefaultChange(usage, rawModelId),
               })),
+              ...(onCopyModel ? [{ label: '复制新建手动模型', onSelect: onCopyModel }] : []),
+              ...(onOpenRevisions ? [{ label: '查看变更历史', onSelect: onOpenRevisions }] : []),
               { label: '删除模型', danger: true, onSelect: onDelete },
             ]}
           />

@@ -1,4 +1,4 @@
-import { Children, isValidElement } from 'react';
+import { Children, cloneElement, isValidElement } from 'react';
 import type { DependencyList, ReactElement, ReactNode } from 'react';
 import type * as React from 'react';
 import { vi } from 'vitest';
@@ -45,6 +45,36 @@ export class HookFrame {
   private index = 0;
   private readonly slots: HookSlot[] = [];
   private readonly effects: (() => void)[] = [];
+  private readonly children = new Map<string, HookFrame>();
+
+  private cleanup(): void {
+    for (const slot of this.slots) slot.cleanup?.();
+    for (const child of this.children.values()) child.cleanup();
+    this.children.clear();
+  }
+
+  private expandNode(node: ReactNode, path: string, visited: Set<string>): ReactNode {
+    if (Array.isArray(node)) {
+      return node.map((item, idx) => this.expandNode(item, `${path}[${idx}]`, visited));
+    }
+    if (!isValidElement<Element['props']>(node)) return node;
+    if (typeof node.type === 'function') {
+      const fn = node.type as (props: Record<string, unknown>) => ReactNode;
+      const key = `${path}/${fn.name || 'anon'}:${String(node.key ?? '')}`;
+      visited.add(key);
+      let childFrame = this.children.get(key);
+      if (!childFrame) {
+        childFrame = new HookFrame();
+        this.children.set(key, childFrame);
+      }
+      return childFrame.render(() => fn(node.props));
+    }
+    if (node.props.children === undefined) return node;
+    const expanded = this.expandNode(node.props.children, `${path}.c`, visited);
+    return Array.isArray(expanded)
+      ? cloneElement(node, undefined, ...expanded)
+      : cloneElement(node, undefined, expanded);
+  }
 
   private next(initialize: () => unknown): HookSlot {
     const index = this.index++;
@@ -99,12 +129,22 @@ export class HookFrame {
     this.index = 0;
     const previous = renderContext.current;
     renderContext.current = this;
+    let rawTree: ReactNode;
     try {
-      return renderComponent();
+      rawTree = renderComponent();
     } finally {
       renderContext.current = previous;
       for (const effect of this.effects.splice(0)) effect();
     }
+    const visited = new Set<string>();
+    const expanded = this.expandNode(rawTree, 'r', visited);
+    for (const [key, child] of this.children) {
+      if (!visited.has(key)) {
+        child.cleanup();
+        this.children.delete(key);
+      }
+    }
+    return expanded;
   }
 }
 
