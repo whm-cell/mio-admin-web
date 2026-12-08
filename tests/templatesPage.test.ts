@@ -118,6 +118,16 @@ describe('route templates page', () => {
     async (action) => {
       const source = databaseTemplate('image.generate');
       const ui = await mountTemplates([source]);
+      if (action === '复制') {
+        fire(
+          element(
+            ui.view(),
+            (node) =>
+              node.type === 'button' && node.props['aria-label'] === `更多操作 ${source.label}`,
+          ),
+          'onClick',
+        );
+      }
       fire(button(ui.view(), action), 'onClick');
       const isEdit = action === '编辑';
       if (isEdit) {
@@ -170,5 +180,23 @@ describe('route templates page', () => {
         },
       },
     ]);
+  });
+
+  it('filters templates by modality tabs and switches modal between JSON and visual form', async () => {
+    const ui = await mountTemplates(PROVIDER_OPERATIONS.map(databaseTemplate));
+    fire(button(ui.view(), '视频 (1)'), 'onClick');
+    const videoHtml = renderToStaticMarkup(ui.view());
+    expect(videoHtml).toContain('数据库模板 video.generate');
+    expect(videoHtml).not.toContain('数据库模板 chat');
+
+    fire(button(ui.view(), '语音 (3)'), 'onClick');
+    const voiceHtml = renderToStaticMarkup(ui.view());
+    expect(voiceHtml).toContain('数据库模板 audio.tts');
+    expect(voiceHtml).toContain('数据库模板 audio.clone');
+    expect(voiceHtml).not.toContain('数据库模板 video.generate');
+
+    fire(button(ui.view(), '新建快捷模板'), 'onClick');
+    fire(button(ui.modal(), '表单'), 'onClick');
+    expect(renderToStaticMarkup(ui.modal())).toContain('模板协议操作类型');
   });
 });

@@ -3,6 +3,7 @@ import type {
   AdminAccount,
   AdminAuditLog,
   AdminCatalogSummary,
+  AdminDynamicSceneView,
   AdminModelItem,
   AdminOneLinkSsoView,
   AdminPlatformDefaultItem,
@@ -22,6 +23,7 @@ import type {
   DramaSettings,
   DramaSettingsUpdate,
   GlobalSettingsResponse,
+  ModelOriginSource,
   MonitoringData,
   MonitoringWindow,
   OneLinkAuthIntent,
@@ -86,6 +88,8 @@ export const CODE_LABELS: Record<string, string> = {
   MODEL_NOT_FOUND: '未在平台模型主表中找到目标模型',
   MODEL_ROUTE_REQUIRED: '请先发布并启用该型号的路由，再上架',
   PLATFORM_DEFAULT_IN_USE: '该模型正作为平台默认模型使用，请先在顶部切换或清空平台默认后再操作',
+  SCENE_NOT_FOUND: '未找到目标垂直业务场景配置',
+  SCENE_BINDING_IN_USE: '该模型正被垂直业务场景绑定，请先在「动态模型配置」中解绑或替换后再操作',
   MODEL_CONTEXT_WINDOW_REQUIRED: '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
   MODEL_MAX_OUTPUT_TOKENS_REQUIRED:
     '对话模型必须先配置最大输出 Token (maxOutputTokens)，才能设为平台默认',
@@ -209,6 +213,35 @@ export const adminApi = {
       method: 'DELETE',
     }),
 
+  ignoreOneLinkCandidates: (rawModelIds: string[]) =>
+    request<{ ignored: number }>('/onelink/ignored', {
+      method: 'POST',
+      body: JSON.stringify({ rawModelIds }),
+    }),
+
+  unignoreOneLinkCandidates: (rawModelIds: string[]) =>
+    request<{ removed: number }>('/onelink/ignored', {
+      method: 'DELETE',
+      body: JSON.stringify({ rawModelIds }),
+    }),
+
+  listDynamicModels: () =>
+    request<{ items: AdminDynamicSceneView[] }>('/dynamic-models', { cache: 'no-store' }),
+
+  updateDynamicModel: (
+    sceneKey: string,
+    payload: {
+      expectedRevision: number;
+      enabled: boolean;
+      primaryModelId: string | null;
+      fallbackModelIds: string[];
+    },
+  ) =>
+    request<{ item: AdminDynamicSceneView }>(`/dynamic-models/${encodeURIComponent(sceneKey)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   importModels: (items: (ModelMutationInput & { supplierMetadata?: Record<string, unknown> })[]) =>
     request<{ imported: number; updated: number; skipped: number }>('/models/import', {
       method: 'POST',
@@ -221,6 +254,7 @@ export const adminApi = {
       category?: string;
       status?: string;
       visibility?: 'visible' | 'hidden';
+      originSource?: ModelOriginSource;
     } = {},
   ) => {
     const search = new URLSearchParams();

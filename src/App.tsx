@@ -1,51 +1,56 @@
 import {
   Activity,
   Blocks,
+  ChevronDown,
+  ChevronRight,
+  CloudDownload,
   Cpu,
   History,
   KeyRound,
   Layers,
   LogOut,
+  PlusSquare,
   ShieldCheck,
   SlidersHorizontal,
+  Sparkles,
   UserCog,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { adminApi } from './api';
 import { AccountSettingsPage } from './components/AccountSettingsPage';
 import { ComputeWorkersPage } from './components/ComputeWorkersPage';
+import { DynamicModelsPage } from './components/DynamicModelsPage';
 import { GlobalSettingsPage } from './components/GlobalSettingsPage';
 import { LoginPage } from './components/LoginPage';
-import { ModelCatalogPage } from './components/ModelCatalogPage';
+import { ManualModelsPage } from './components/ManualModelsPage';
 import { MonitoringPage } from './components/MonitoringPage';
 import { OneLinkAuthSandboxPage } from './components/OneLinkAuthSandboxPage';
+import { OneLinkModelsPage } from './components/OneLinkModelsPage';
 import { RevisionsPage } from './components/RevisionsPage';
 import { TemplatesPage } from './components/TemplatesPage';
 import type { AdminAccount } from './types';
 
-export type NavKey =
-  | 'catalog'
-  | 'templates'
-  | 'monitoring'
-  | 'workers'
-  | 'revisions'
-  | 'settings'
-  | 'onelink-sandbox'
-  | 'account';
+export type ModelNavKey =
+  'models-dynamic' | 'models-onelink' | 'models-manual' | 'models-templates';
 
-const NAV_ITEMS: { key: NavKey; label: string; subtitle: string; icon: typeof Layers }[] = [
-  {
-    key: 'catalog',
-    label: '模型目录',
-    subtitle: '导入、路由配置与平台默认',
-    icon: Layers,
-  },
-  {
-    key: 'templates',
-    label: '快捷配置模板',
-    subtitle: '数据库动态原厂协议模板增删改查',
-    icon: Blocks,
-  },
+export type NavKey =
+  ModelNavKey | 'monitoring' | 'workers' | 'revisions' | 'settings' | 'onelink-sandbox' | 'account';
+
+interface NavEntry {
+  key: NavKey;
+  label: string;
+  subtitle: string;
+  icon: typeof Layers;
+}
+
+const MODEL_SUB_ITEMS: readonly NavEntry[] = [
+  { key: 'models-dynamic', label: '动态模型配置', subtitle: '', icon: Sparkles },
+  { key: 'models-onelink', label: '基础模型配置', subtitle: '', icon: CloudDownload },
+  { key: 'models-manual', label: '手动新增模型配置', subtitle: '', icon: PlusSquare },
+  { key: 'models-templates', label: '快捷配置模板', subtitle: '', icon: Blocks },
+];
+
+const OTHER_NAV_ITEMS: readonly NavEntry[] = [
   {
     key: 'monitoring',
     label: '运行与中间件监控',
@@ -84,7 +89,9 @@ const NAV_ITEMS: { key: NavKey; label: string; subtitle: string; icon: typeof La
   },
 ];
 
-const NAV_KEYS = new Set<string>(NAV_ITEMS.map((item) => item.key));
+const ALL_NAV_ITEMS: readonly NavEntry[] = [...MODEL_SUB_ITEMS, ...OTHER_NAV_ITEMS];
+const NAV_KEYS = new Set<string>(ALL_NAV_ITEMS.map((item) => item.key));
+const MODEL_NAV_KEYS = new Set<string>(MODEL_SUB_ITEMS.map((item) => item.key));
 
 export function resolveInitialNav(search: string): NavKey {
   const params = new URLSearchParams(search);
@@ -95,7 +102,7 @@ export function resolveInitialNav(search: string): NavKey {
   if (params.has('onelink_result')) {
     return 'onelink-sandbox';
   }
-  return 'catalog';
+  return 'models-dynamic';
 }
 
 export default function App() {
@@ -104,6 +111,10 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavKey>(() =>
     resolveInitialNav(window.location.search),
   );
+  const [modelsExpanded, setModelsExpanded] = useState(true);
+  const [revisionsModelFilter, setRevisionsModelFilter] = useState('');
+  const [onelinkInitialSearch, setOnelinkInitialSearch] = useState('');
+  const [manualInitialSearch, setManualInitialSearch] = useState('');
 
   useEffect(() => {
     adminApi
@@ -117,14 +128,18 @@ export default function App() {
 
   const handleSelectNav = (next: NavKey) => {
     setActiveNav(next);
-    const url = new URL(window.location.href);
-    if (next === 'onelink-sandbox') {
-      url.searchParams.set('nav', 'onelink-sandbox');
-    } else {
-      url.searchParams.delete('nav');
+    if (MODEL_NAV_KEYS.has(next)) {
+      setModelsExpanded(true);
     }
+    const url = new URL(window.location.href);
+    url.searchParams.set('nav', next);
     url.searchParams.delete('onelink_result');
     window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
+  };
+
+  const openRevisionsFor = (targetId: string) => {
+    setRevisionsModelFilter(targetId);
+    handleSelectNav('revisions');
   };
 
   const handleLogout = async () => {
@@ -144,7 +159,8 @@ export default function App() {
     return <LoginPage onAuthenticated={(next) => setAdmin(next)} />;
   }
 
-  const currentNav = NAV_ITEMS.find((n) => n.key === activeNav) ?? NAV_ITEMS[0]!;
+  const currentNav = ALL_NAV_ITEMS.find((n) => n.key === activeNav) ?? MODEL_SUB_ITEMS[0]!;
+  const isModelSectionActive = MODEL_NAV_KEYS.has(activeNav);
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
@@ -161,7 +177,63 @@ export default function App() {
           </div>
 
           <nav className="space-y-1">
-            {NAV_ITEMS.map((item) => {
+            {/* Top-level Model Management Group */}
+            <div className="space-y-1">
+              <button
+                type="button"
+                aria-expanded={modelsExpanded}
+                onClick={() => setModelsExpanded((prev) => !prev)}
+                className={`w-full text-left px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 transition cursor-pointer ${
+                  isModelSectionActive
+                    ? 'bg-slate-100/90 text-slate-900'
+                    : 'text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <span className="flex items-center gap-3 min-w-0">
+                  <Layers
+                    className={`h-4 w-4 shrink-0 ${
+                      isModelSectionActive ? 'text-indigo-600' : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="text-xs font-semibold">模型管理</span>
+                </span>
+                {modelsExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                )}
+              </button>
+
+              {modelsExpanded && (
+                <div className="pl-3 space-y-0.5 border-l border-slate-200 ml-4">
+                  {MODEL_SUB_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const active = item.key === activeNav;
+                    return (
+                      <button
+                        key={item.key}
+                        type="button"
+                        onClick={() => handleSelectNav(item.key)}
+                        className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center gap-2.5 transition cursor-pointer ${
+                          active
+                            ? 'bg-indigo-50 text-indigo-900 border border-indigo-200/70'
+                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
+                        }`}
+                      >
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            active ? 'text-indigo-600' : 'text-slate-400'
+                          }`}
+                        />
+                        <span className="text-xs font-medium truncate">{item.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {OTHER_NAV_ITEMS.map((item) => {
               const Icon = item.icon;
               const active = item.key === activeNav;
               return (
@@ -209,7 +281,7 @@ export default function App() {
       </aside>
 
       <main className="flex-1 min-w-0 flex flex-col">
-        {activeNav !== 'catalog' && (
+        {!isModelSectionActive && (
           <header className="bg-white border-b border-slate-200 px-6 py-4 flex items-center justify-between">
             <h1 className="text-lg font-semibold text-slate-900">{currentNav.label}</h1>
             {activeNav === 'onelink-sandbox' && (
@@ -221,15 +293,37 @@ export default function App() {
         )}
 
         <div className="p-6 max-w-[1440px] w-full mx-auto">
-          {activeNav === 'catalog' && <ModelCatalogPage />}
-          {activeNav === 'templates' && <TemplatesPage />}
+          {activeNav === 'models-dynamic' && (
+            <DynamicModelsPage onOpenRevisions={openRevisionsFor} />
+          )}
+          {activeNav === 'models-onelink' && (
+            <OneLinkModelsPage
+              initialSearch={onelinkInitialSearch}
+              onJumpToManual={(q) => {
+                setManualInitialSearch(q);
+                handleSelectNav('models-manual');
+              }}
+              onOpenRevisions={openRevisionsFor}
+            />
+          )}
+          {activeNav === 'models-manual' && (
+            <ManualModelsPage
+              initialSearch={manualInitialSearch}
+              onJumpToOneLink={(q) => {
+                setOnelinkInitialSearch(q);
+                handleSelectNav('models-onelink');
+              }}
+              onOpenRevisions={openRevisionsFor}
+            />
+          )}
+          {activeNav === 'models-templates' && <TemplatesPage />}
           {activeNav === 'monitoring' && (
             <MonitoringPage onOpenComputeWorkers={() => handleSelectNav('workers')} />
           )}
           {activeNav === 'workers' && (
             <ComputeWorkersPage onSessionExpired={() => setAdmin(null)} />
           )}
-          {activeNav === 'revisions' && <RevisionsPage />}
+          {activeNav === 'revisions' && <RevisionsPage initialRawModelId={revisionsModelFilter} />}
           {activeNav === 'settings' && <GlobalSettingsPage />}
           {activeNav === 'onelink-sandbox' && <OneLinkAuthSandboxPage />}
           {activeNav === 'account' && (

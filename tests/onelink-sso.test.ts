@@ -485,8 +485,12 @@ describe('OneLinkAuthSandboxPage & App routing helpers', () => {
       'onelink-sandbox',
     );
     expect(resolveInitialNav('?nav=settings')).toBe('settings');
-    expect(resolveInitialNav('?nav=unknown-tab')).toBe('catalog');
-    expect(resolveInitialNav('')).toBe('catalog');
+    expect(resolveInitialNav('?nav=models-dynamic')).toBe('models-dynamic');
+    expect(resolveInitialNav('?nav=models-onelink')).toBe('models-onelink');
+    expect(resolveInitialNav('?nav=models-manual')).toBe('models-manual');
+    expect(resolveInitialNav('?nav=models-templates')).toBe('models-templates');
+    expect(resolveInitialNav('?nav=unknown-tab')).toBe('models-dynamic');
+    expect(resolveInitialNav('')).toBe('models-dynamic');
   });
 
   it('maps all 8 callback results and cleans onelink_result while preserving nav param', () => {

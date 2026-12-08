@@ -13,9 +13,13 @@ const ACTION_BADGES: Record<string, { label: string; style: string }> = {
   'cli-import': { label: 'CLI 导入', style: 'bg-slate-200 text-slate-700' },
 };
 
-export function RevisionsPage() {
+export function RevisionsPage({ initialRawModelId = '' }: { initialRawModelId?: string }) {
   const [tab, setTab] = useState<'routes' | 'audits'>('routes');
-  const [filterModelId, setFilterModelId] = useState('');
+  const [filterModelId, setFilterModelId] = useState(initialRawModelId);
+
+  useEffect(() => {
+    setFilterModelId(initialRawModelId);
+  }, [initialRawModelId]);
   const [routeRevisions, setRouteRevisions] = useState<RouteRevisionRecord[]>([]);
   const [auditLogs, setAuditLogs] = useState<AdminAuditLog[]>([]);
   const [expandedId, setExpandedId] = useState<string | null>(null);

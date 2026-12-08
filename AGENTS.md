@@ -46,5 +46,5 @@
 
 4. **代码形态审阅与 `DESIGN-OVER-001`**
    - `pnpm guard` 对超过 `800` 行的 `src/**/*.{ts,tsx}` 文件或超过 `250` 行的函数输出 `[SHAPE-REVIEW]` 审阅提示（不阻断退出码，用于人工评审）。
-   - 当前已登记的后续按职责拆分审阅热点：`src/components/RouteEditorDrawer.tsx`、`src/components/ModelCatalogPage.tsx`。
+   - 新增或修改页面与组件应保持按职责拆分，避免超过上述行数阈值。
    - 禁止通过压行、机械拆碎或放宽阈值规避提示；新增抽象、状态机或工具脚本前须说明具体失败模式与最小替代方案，不复制后端重型 `.work` CLI 或多余状态机。

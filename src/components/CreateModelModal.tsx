@@ -2,8 +2,9 @@ import { X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, SyntheticEvent } from 'react';
 import { adminApi } from '../api';
-import type { AdminModelItem, Category } from '../types';
+import type { AdminModelItem, Category, RouteTemplateItem } from '../types';
 import { MODEL_CATEGORY_LABELS } from './PlatformDefaultsCard';
+import { OPERATION_LABELS } from './providerOperations';
 
 export function catalogErrorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message.trim() ? error.message : fallback;
@@ -45,50 +46,118 @@ export function useCatalogDialog(
 
 interface CreateModelModalProps {
   categories: Category[];
+  templates?: RouteTemplateItem[];
+  existingModels?: AdminModelItem[];
+  initialCopyFrom?: AdminModelItem | null;
   onClose: () => void;
-  onCreated: (rawModelId: string, openDrawer: boolean) => void;
+  onCreated: (rawModelId: string, openDrawer: boolean, notice?: string) => void;
 }
 
 const inputClass =
   'w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs outline-none focus:border-indigo-500';
 const closeClass =
   'cursor-pointer rounded-md px-3 py-1.5 text-slate-600 hover:bg-slate-100 focus-visible:outline-indigo-500 disabled:opacity-50';
+const checkboxClass = 'size-4 accent-indigo-600 focus-visible:outline-indigo-500';
+const buttonClass =
+  'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 focus-visible:outline-indigo-500 disabled:cursor-default disabled:opacity-50';
 
-export function CreateModelModal({ categories, onClose, onCreated }: CreateModelModalProps) {
+function collectRoutesFromModel(model: AdminModelItem, nextRawModelId: string) {
+  return [
+    model.chatRoute,
+    model.imageRoute,
+    model.videoRoute,
+    ...model.audioRoutes.map((item) => item.route),
+  ]
+    .filter((route): route is Record<string, unknown> => route !== null)
+    .map((route) => ({ ...structuredClone(route), rawModelId: nextRawModelId }));
+}
+
+export function CreateModelModal({
+  categories,
+  templates = [],
+  existingModels = [],
+  initialCopyFrom = null,
+  onClose,
+  onCreated,
+}: CreateModelModalProps) {
+  const [copySourceId, setCopySourceId] = useState(initialCopyFrom?.rawModelId ?? '');
   const [rawModelId, setRawModelId] = useState('');
-  const [displayLabel, setDisplayLabel] = useState('');
-  const [vendorLabel, setVendorLabel] = useState('');
-  const [category, setCategory] = useState<Category | ''>('image');
-  const [description, setDescription] = useState('');
-  const [callNotes, setCallNotes] = useState('');
-  const [openDrawer, setOpenDrawer] = useState(true);
+  const [displayLabel, setDisplayLabel] = useState(
+    initialCopyFrom?.displayLabel ? `${initialCopyFrom.displayLabel} (副本)` : '',
+  );
+  const [vendorLabel, setVendorLabel] = useState(initialCopyFrom?.vendorLabel ?? '');
+  const [category, setCategory] = useState<Category | ''>(initialCopyFrom?.category ?? 'image');
+  const [description, setDescription] = useState(initialCopyFrom?.description ?? '');
+  const [callNotes, setCallNotes] = useState(initialCopyFrom?.policy.callNotes ?? '');
+  const [templateId, setTemplateId] = useState('');
+  const [openDrawer, setOpenDrawer] = useState(!initialCopyFrom);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogProps = useCatalogDialog('model-create-title', onClose, submitting, 'max-w-xl');
 
+  const copySource = existingModels.find((m) => m.rawModelId === copySourceId) ?? initialCopyFrom;
+
+  function handleSelectCopySource(sourceId: string) {
+    setCopySourceId(sourceId);
+    if (!sourceId) return;
+    setTemplateId('');
+    const source = existingModels.find((m) => m.rawModelId === sourceId);
+    if (!source) return;
+    setDisplayLabel(source.displayLabel ? `${source.displayLabel} (副本)` : '');
+    setVendorLabel(source.vendorLabel ?? '');
+    setCategory(source.category ?? '');
+    setDescription(source.description ?? '');
+    setCallNotes(source.policy.callNotes ?? '');
+    setOpenDrawer(false);
+  }
+
   async function handleSubmit(event: FormEvent) {
     event.preventDefault();
     if (submitting || !rawModelId.trim()) return;
+    const trimmedId = rawModelId.trim();
     const attributes = {
-      rawModelId: rawModelId.trim(),
+      rawModelId: trimmedId,
       displayLabel: displayLabel.trim() || null,
       vendorLabel: vendorLabel.trim() || null,
       category: category || null,
       description: description.trim() || null,
+      callNotes: callNotes.trim() || null,
     };
-    const notes = callNotes.trim() || null;
     setSubmitting(true);
     setError(null);
     try {
-      await adminApi.createModel({ ...attributes, callNotes: notes });
+      await adminApi.createModel(attributes);
     } catch (err) {
       setError(catalogErrorMessage(err, '新建模型失败'));
+      setSubmitting(false);
       return;
+    }
+
+    let secondaryNotice: string | undefined;
+    try {
+      if (copySourceId && copySource) {
+        const routes = collectRoutesFromModel(copySource, trimmedId);
+        if (routes.length > 0) {
+          await adminApi.publishBatchRoutes(routes, `从已有模型 ${copySource.rawModelId} 复制路由`);
+          secondaryNotice = `已新建手动模型 ${trimmedId} 并复制 ${routes.length} 条路由（默认隐藏，请核对后上架）`;
+        } else {
+          secondaryNotice = `已新建手动模型 ${trimmedId}（源模型 ${copySource.rawModelId} 暂无可复制路由）`;
+        }
+      } else if (templateId) {
+        const tpl = templates.find((item) => item.id === templateId);
+        if (tpl) {
+          const route = { ...structuredClone(tpl.routeTemplate), rawModelId: trimmedId };
+          await adminApi.publishRoute(route, `新建手动模型并套用模板 ${tpl.templateKey}`);
+          secondaryNotice = `已新建手动模型 ${trimmedId} 并套用模板「${tpl.label}」发布路由（默认隐藏）`;
+        }
+      }
+    } catch (err) {
+      secondaryNotice = `模型 ${trimmedId} 已创建，但第二步路由写入失败（${catalogErrorMessage(err, '路由参数校验未通过')}），请在列表打开路由抽屉补配`;
     } finally {
       setSubmitting(false);
     }
 
-    onCreated(attributes.rawModelId, openDrawer);
+    onCreated(trimmedId, openDrawer && !secondaryNotice?.includes('失败'), secondaryNotice);
   }
 
   return (
@@ -97,7 +166,9 @@ export function CreateModelModal({ categories, onClose, onCreated }: CreateModel
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 id="model-create-title" className="text-base font-semibold text-slate-900">
-              新建模型
+              {initialCopyFrom
+                ? `复制新建手动模型（源：${initialCopyFrom.rawModelId}）`
+                : '新建模型'}
             </h2>
             <p className="mt-1 text-slate-600">新建模型默认隐藏。请先发布并启用路由，再上架。</p>
           </div>
@@ -113,12 +184,31 @@ export function CreateModelModal({ categories, onClose, onCreated }: CreateModel
         </div>
 
         <fieldset disabled={submitting} className="grid gap-3 sm:grid-cols-2">
+          {existingModels.length > 0 && (
+            <label className="space-y-1 sm:col-span-2">
+              <span className="font-medium text-slate-700">从已有模型复制元数据与路由（可选）</span>
+              <select
+                className={inputClass + ' cursor-pointer font-mono'}
+                value={copySourceId}
+                onChange={(event) => handleSelectCopySource(event.target.value)}
+              >
+                <option value="">不复制（空白新建）</option>
+                {existingModels.map((item) => (
+                  <option key={item.rawModelId} value={item.rawModelId}>
+                    {item.rawModelId}
+                    {item.displayLabel ? ` · ${item.displayLabel}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="space-y-1">
             <span className="font-medium text-slate-700">模型 ID</span>
             <input
-              className={inputClass}
+              className={inputClass + ' font-mono'}
               value={rawModelId}
               onChange={(event) => setRawModelId(event.target.value)}
+              placeholder="如 s-gpt-5.6-terra-c 或自定义线路 ID"
               required
               autoFocus
             />
@@ -134,7 +224,7 @@ export function CreateModelModal({ categories, onClose, onCreated }: CreateModel
           <label className="space-y-1">
             <span className="font-medium text-slate-700">供应商</span>
             <input
-              className={inputClass}
+              className={inputClass + ' font-mono'}
               value={vendorLabel}
               onChange={(event) => setVendorLabel(event.target.value)}
             />
@@ -154,6 +244,28 @@ export function CreateModelModal({ categories, onClose, onCreated }: CreateModel
               ))}
             </select>
           </label>
+          {templates.length > 0 && !copySourceId && (
+            <label className="space-y-1 sm:col-span-2">
+              <span className="font-medium text-slate-700">
+                创建时顺带套用快捷配置模板发布路由（可选）
+              </span>
+              <select
+                className={inputClass + ' cursor-pointer'}
+                value={templateId}
+                onChange={(event) => {
+                  setTemplateId(event.target.value);
+                  if (event.target.value) setOpenDrawer(false);
+                }}
+              >
+                <option value="">暂不套用模板</option>
+                {templates.map((tpl) => (
+                  <option key={tpl.id} value={tpl.id}>
+                    [{OPERATION_LABELS[tpl.operation]}] {tpl.label} ({tpl.driver})
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="space-y-1 sm:col-span-2">
             <span className="font-medium text-slate-700">模型描述</span>
             <textarea
@@ -210,10 +322,6 @@ export function CreateModelModal({ categories, onClose, onCreated }: CreateModel
 
 type DeleteResult = Awaited<ReturnType<typeof adminApi.deleteModel>>;
 
-const checkboxClass = 'size-4 accent-indigo-600 focus-visible:outline-indigo-500';
-const buttonClass =
-  'inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium whitespace-nowrap text-slate-700 hover:bg-slate-50 focus-visible:outline-indigo-500 disabled:cursor-default disabled:opacity-50';
-
 export function DeleteModelDialog({
   item,
   onClose,
@@ -223,7 +331,9 @@ export function DeleteModelDialog({
   onClose: () => void;
   onDeleted: (result: DeleteResult) => void;
 }) {
-  const [ignoreFutureOnDelete, setIgnoreFutureOnDelete] = useState(true);
+  const [ignoreFutureOnDelete, setIgnoreFutureOnDelete] = useState(
+    item.originSource !== 'admin-manual',
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dialogProps = useCatalogDialog(

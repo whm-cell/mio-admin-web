@@ -29,12 +29,14 @@ afterEach(() => {
 });
 
 describe('AST guardrails (scripts/guard.ts)', () => {
-  it('passes on the real repository with a shape warning for the drawer and none for the catalog page', () => {
+  it('passes on the real repository with zero guardrail errors and no >800-line file warnings on model management components', () => {
     const result = runGuardrails(REPO_ROOT);
     expect(result.errors).toEqual([]);
     expect(result.ok).toBe(true);
-    expect(result.warnings.some((w) => w.includes('RouteEditorDrawer.tsx'))).toBe(true);
-    expect(result.warnings.some((w) => w.includes('ModelCatalogPage.tsx'))).toBe(false);
+    expect(result.warnings.some((w) => w.includes('RouteEditorDrawer.tsx: file has'))).toBe(false);
+    expect(result.warnings.some((w) => w.includes('DynamicModelsPage.tsx: file has'))).toBe(false);
+    expect(result.warnings.some((w) => w.includes('OneLinkModelsPage.tsx: file has'))).toBe(false);
+    expect(result.warnings.some((w) => w.includes('ManualModelsPage.tsx: file has'))).toBe(false);
   });
 
   it('blocks fetch calls outside src/api.ts while allowing type references and shadowed identifiers', () => {

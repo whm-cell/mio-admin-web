@@ -636,6 +636,80 @@ describe('adminApi', () => {
       message: '其他操作员已更新该实例的配置修订，请刷新最新配置后重填',
     });
   });
+
+  it('calls dynamic-models, OneLink ignore/unignore, and originSource filter endpoints cleanly', async () => {
+    const sceneItem = {
+      sceneKey: 'image.smart_upscale',
+      label: '智能超清',
+      domain: 'image' as const,
+      requiredOperation: 'image.generate' as const,
+      consumerStatus: 'pending_consumer' as const,
+      description: '智能超清',
+      enabled: true,
+      revision: 1,
+      primaryModelId: 'internal-upscale',
+      fallbackModelIds: ['seedream-5'],
+      modelStates: [],
+      updatedBy: 'admin',
+      updatedAt: '2026-12-07T00:00:00.000Z',
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse({ items: [sceneItem] }))
+      .mockResolvedValueOnce(jsonResponse({ item: { ...sceneItem, revision: 2 } }))
+      .mockResolvedValueOnce(jsonResponse({ ignored: 2 }))
+      .mockResolvedValueOnce(jsonResponse({ removed: 1 }))
+      .mockResolvedValueOnce(jsonResponse({ summary: {}, items: [], platformDefaults: [] }))
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'SCENE_BINDING_IN_USE', message: 'In use' } }, 409),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse({ error: { code: 'SCENE_NOT_FOUND', message: 'Not found' } }, 404),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+
+    expect((await adminApi.listDynamicModels()).items).toHaveLength(1);
+    expect(
+      (
+        await adminApi.updateDynamicModel('image.smart_upscale', {
+          expectedRevision: 1,
+          enabled: true,
+          primaryModelId: 'internal-upscale',
+          fallbackModelIds: ['seedream-5'],
+        })
+      ).item.revision,
+    ).toBe(2);
+    expect(await adminApi.ignoreOneLinkCandidates(['a', 'b'])).toEqual({ ignored: 2 });
+    expect(await adminApi.unignoreOneLinkCandidates(['a'])).toEqual({ removed: 1 });
+    await adminApi.listModels({ originSource: 'admin-manual' });
+
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/admin/dynamic-models');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/v1/admin/dynamic-models/image.smart_upscale');
+    expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PUT');
+    expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/v1/admin/onelink/ignored');
+    expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('POST');
+    expect(fetchMock.mock.calls[3]?.[0]).toBe('/api/v1/admin/onelink/ignored');
+    expect(fetchMock.mock.calls[3]?.[1]?.method).toBe('DELETE');
+    expect(fetchMock.mock.calls[4]?.[0]).toBe('/api/v1/admin/models?originSource=admin-manual');
+
+    await expect(adminApi.deleteModel('internal-upscale')).rejects.toMatchObject({
+      status: 409,
+      code: 'SCENE_BINDING_IN_USE',
+      message: '该模型正被垂直业务场景绑定，请先在「动态模型配置」中解绑或替换后再操作',
+    });
+    await expect(
+      adminApi.updateDynamicModel('unknown.scene', {
+        expectedRevision: 0,
+        enabled: false,
+        primaryModelId: null,
+        fallbackModelIds: [],
+      }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'SCENE_NOT_FOUND',
+      message: '未找到目标垂直业务场景配置',
+    });
+  });
 });
 
 describe('drama concurrency input', () => {

@@ -130,6 +130,12 @@ function drawer(
     drivers: {
       chat: [declaration('chat').driver],
       image: [declaration('image.generate').driver],
+      video: [declaration('video.generate').driver],
+      audio: [
+        declaration('audio.voices.list').driver,
+        declaration('audio.tts').driver,
+        declaration('audio.clone').driver,
+      ],
     },
     categories: ['chat', 'image', 'video', 'voice', 'music'] satisfies Category[],
     catalogRefreshAlert: null,
@@ -226,14 +232,9 @@ describe('model route drawer', () => {
       for (const other of PROVIDER_OPERATIONS) {
         expect(html.includes(template(other).label)).toBe(other === operation);
       }
-      expect(entersVisualMode(ui.view())).toBe(
-        operation === 'chat' || operation === 'image.generate',
-      );
-      if (!entersVisualMode(ui.view())) {
-        expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual(
-          declaration(operation),
-        );
-      }
+      expect(entersVisualMode(ui.view())).toBe(true);
+      fire(button(ui.view(), 'JSON'), 'onClick');
+      expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual(declaration(operation));
 
       fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
       expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
@@ -265,6 +266,7 @@ describe('model route drawer', () => {
 
     const voice = drawer({ ...model, category: 'voice', audioRoutes: model.audioRoutes.slice(-1) });
     expect(operationButton(voice.view(), 'audio.clone').props['aria-pressed']).toBe(true);
+    fire(button(voice.view(), 'JSON'), 'onClick');
     expect(JSON.parse(String(jsonField(voice.view()).props.value))).toEqual(
       declaration('audio.clone'),
     );
@@ -274,6 +276,7 @@ describe('model route drawer', () => {
     const voice = { ...unroutedModel, category: 'voice' } as const;
     const matching = drawer(voice, [template('image.generate'), template('audio.tts')]);
     expect(operationButton(matching.view(), 'audio.tts').props['aria-pressed']).toBe(true);
+    fire(button(matching.view(), 'JSON'), 'onClick');
     expect(JSON.parse(String(jsonField(matching.view()).props.value))).toEqual({
       ...template('audio.tts').routeTemplate,
       rawModelId,
@@ -302,7 +305,7 @@ describe('model route drawer', () => {
     },
   );
 
-  it('keeps a hand-edited video declaration in JSON when asked to show a form', () => {
+  it('switches a hand-edited video declaration from JSON into the video visual form', () => {
     const ui = drawer();
     fire(button(ui.view(), 'JSON'), 'onClick');
     const text = `  ${JSON.stringify(declaration('video.generate'), null, 4)}\n`;
@@ -310,8 +313,67 @@ describe('model route drawer', () => {
     fire(button(ui.view(), 'JSON'), 'onClick');
     fire(button(ui.view(), '表单'), 'onClick');
     expect(operationButton(ui.view(), 'video.generate').props['aria-pressed']).toBe(true);
-    expect(jsonField(ui.view()).props.value).toBe(text);
-    expect(entersVisualMode(ui.view())).toBe(false);
+    expect(entersVisualMode(ui.view())).toBe(true);
+    expect(renderToStaticMarkup(ui.view())).toContain('支持视频模式');
+  });
+
+  it('edits chat reasoning, efforts, streamIdleTimeoutMs, cacheRetention and clears timeout when reasoning is disabled', () => {
+    const ui = drawer({ ...model, category: 'chat' });
+    const cacheSelect = element(
+      ui.view(),
+      (node) => node.type === 'select' && node.props.id === 'route-chat-cache-retention',
+    );
+    fire(cacheSelect, 'onChange', { target: { value: 'long' } });
+
+    const reasoningLabel = element(
+      ui.view(),
+      (node) =>
+        node.type === 'label' && textContent(node.props.children).includes('支持思考 / 推理模式'),
+    );
+    fire(
+      element(reasoningLabel, (node) => node.type === 'input'),
+      'onChange',
+      {
+        target: { checked: true },
+      },
+    );
+    fire(button(ui.view(), 'high'), 'onClick');
+    const timeoutInput = element(
+      ui.view(),
+      (node) => node.type === 'input' && node.props.id === 'route-chat-stream-idle-timeout',
+    );
+    fire(timeoutInput, 'onChange', { target: { value: '90000' } });
+
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(JSON.parse(snapshots(ui.view())[1]!)).toMatchObject({
+      capabilityMetadata: {
+        cacheRetention: 'long',
+        reasoning: { supported: true, efforts: ['high'] },
+        streamIdleTimeoutMs: 90000,
+      },
+    });
+
+    // Disabling reasoning clears streamIdleTimeoutMs automatically
+    fire(button(ui.view(), '返回继续编辑'), 'onClick');
+    const reasoningLabelAgain = element(
+      ui.view(),
+      (node) =>
+        node.type === 'label' && textContent(node.props.children).includes('支持思考 / 推理模式'),
+    );
+    fire(
+      element(reasoningLabelAgain, (node) => node.type === 'input'),
+      'onChange',
+      {
+        target: { checked: false },
+      },
+    );
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    const updatedMeta = (
+      JSON.parse(snapshots(ui.view())[1]!) as { capabilityMetadata: Record<string, unknown> }
+    ).capabilityMetadata;
+    expect(updatedMeta.reasoning).toBeUndefined();
+    expect(updatedMeta.streamIdleTimeoutMs).toBeUndefined();
+    expect(updatedMeta.cacheRetention).toBe('long');
   });
 
   it('previews the operation in the raw JSON and publishes only a freshly confirmed snapshot', async () => {
@@ -689,7 +751,7 @@ describe('model route drawer', () => {
         const label = element(
           ui.view(),
           (node) =>
-            node.type === 'label' && textContent(node.props.children).includes('requiresAsync'),
+            node.type === 'label' && textContent(node.props.children).includes('必传异步模式'),
         );
         fire(
           element(label, (node) => node.type === 'input'),
@@ -699,8 +761,8 @@ describe('model route drawer', () => {
           },
         );
       }
-      const queries = () => numberInput(ui.view(), '最大轮询次数 (`async.maxQueries`)');
-      const age = () => numberInput(ui.view(), '最长异步等待秒数 (`async.maxAgeSeconds`)');
+      const queries = () => numberInput(ui.view(), '最大轮询次数');
+      const age = () => numberInput(ui.view(), '最长异步等待秒数');
       expect(queries().props).toMatchObject({ min: 1, max: 200, value: 120 });
       expect(age().props).toMatchObject({ min: 1, max: 86400, value: 600 });
       fire(age(), 'onChange', { target: { value: '1' } });
@@ -796,4 +858,19 @@ describe('model route drawer', () => {
       ]);
     },
   );
+
+  it('offers one-click visual form entry and auto-switches to visual mode when applying a template from empty JSON', () => {
+    const voice = { ...unroutedModel, category: 'voice' } as const;
+    const unmatched = drawer(voice, [template('image.generate')]);
+    expect(renderToStaticMarkup(unmatched.view())).toContain('进入可视化表单配置');
+    fire(button(unmatched.view(), '进入可视化表单配置'), 'onClick');
+    expect(button(unmatched.view(), '表单').props['aria-pressed']).toBe(true);
+
+    // Starting empty on music and clicking a matching template auto-switches to visual mode
+    const music = drawer({ ...unroutedModel, category: 'music' }, [template('image.generate')]);
+    expect(button(music.view(), 'JSON').props['aria-pressed']).toBe(true);
+    fire(templateButton(music.view(), template('image.generate')), 'onClick');
+    expect(button(music.view(), '表单').props['aria-pressed']).toBe(true);
+    expect(renderToStaticMarkup(music.view())).toContain('原厂标识');
+  });
 });
