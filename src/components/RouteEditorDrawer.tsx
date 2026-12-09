@@ -15,11 +15,13 @@ import { adminApi, parseRouteJson } from '../api';
 import { PROVIDER_OPERATIONS } from '../types';
 import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
 import { readChatCapabilities } from './ChatRouteForm';
+import { normalizeImageRouteDraft } from './ImageRouteForm';
 import { OPERATION_LABELS } from './providerOperations';
 import { ModelMetadataSection, PublishDiffBox } from './RouteDrawerSections';
 import type { RouteDraft, RouteFormDrivers } from './routeFormHelpers';
 import {
   createScaffoldRoute,
+  ensureRouteProvenance,
   imageRouteChoices,
   validateChatOutputBudget,
 } from './routeFormHelpers';
@@ -323,7 +325,7 @@ export function RouteEditorDrawer({
     if (!currentBaselineRoute) return;
     if (
       !window.confirm(
-        `确认删除模型 ${targetModelId} 的 ${activeOperation} 平台路由吗？删除后该操作将回到 ADAPTER_PENDING 状态（可从历史版本恢复）。`,
+        `确认删除模型 ${targetModelId} 的 ${activeOperation} 路由吗？删除后该能力将变为未就绪状态（可从历史版本恢复）。`,
       )
     ) {
       return;
@@ -369,7 +371,7 @@ export function RouteEditorDrawer({
       return;
     }
     setSaveTplOpen(false);
-    setModelNotice(`已将当前路由另存为动态模板「${newTplLabel.trim()}」`);
+    setModelNotice(`已将当前路由另存为快捷模板「${newTplLabel.trim()}」`);
     try {
       await onTemplateSaved();
       setTemplateRefreshFailed(false);
@@ -382,10 +384,18 @@ export function RouteEditorDrawer({
 
   const preparePublish = () => {
     setRouteError(null);
-    const route = readRouteForWrite();
-    if (!route) return;
-    if (editorMode === 'json') applyParsedRoute(route, 'json');
-    setPublishPreview({ ...route, rawModelId: targetModelId });
+    const raw = readRouteForWrite();
+    if (!raw) return;
+    let route: RouteDraft = { ...raw, rawModelId: targetModelId };
+    if (editorMode === 'json') {
+      applyParsedRoute(raw, 'json');
+    } else {
+      if (route.operation === 'image.generate') {
+        route = normalizeImageRouteDraft(route);
+      }
+      route = ensureRouteProvenance(route);
+    }
+    setPublishPreview(route);
   };
 
   const handleConfirmPublish = async () => {
@@ -405,24 +415,10 @@ export function RouteEditorDrawer({
   };
 
   const upstreamDescription =
-    typeof model.benchmarkMetadata?.description === 'string' && model.benchmarkMetadata.description
-      ? model.benchmarkMetadata.description
-      : '（上游未提供原始描述，或为管理员手动新建型号）';
-  const upstreamOwnedBy =
-    typeof model.benchmarkMetadata?.owned_by === 'string'
-      ? model.benchmarkMetadata.owned_by
-      : (model.vendorLabel ?? '未知 / 手动录入');
-  const verifiedCount =
-    model.userVerifiedChatCount +
-    model.userVerifiedImageCount +
-    model.userVerifiedVideoCount +
-    model.audioRoutes.reduce((total, route) => total + route.verifiedUserCount, 0);
-
-  const hasUpstreamInfo =
-    model.originSource !== 'admin-manual' ||
-    typeof model.benchmarkMetadata?.description === 'string' ||
-    model.userDiscoveredCount > 0 ||
-    verifiedCount > 0;
+    typeof model.benchmarkMetadata?.description === 'string' &&
+    model.benchmarkMetadata.description.trim()
+      ? model.benchmarkMetadata.description.trim()
+      : null;
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-slate-900/40 backdrop-blur-[1px]">
@@ -472,37 +468,15 @@ export function RouteEditorDrawer({
 
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[310px_1fr] divide-y lg:divide-y-0 lg:divide-x divide-slate-200 overflow-y-auto">
           <div className="p-5 bg-slate-50/60 space-y-5 overflow-y-auto">
-            {hasUpstreamInfo && (
+            {upstreamDescription && (
               <div>
-                <h3 className="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-2">
-                  上游参考与实测概况
+                <h3 className="text-xs font-semibold tracking-wider text-slate-500 mb-2">
+                  上游原始描述
                 </h3>
-                <div className="rounded-xl bg-white border border-slate-200 p-3.5 space-y-2.5 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">来源</span>
-                    <span className="font-mono font-medium text-slate-800">
-                      {model.originSource}
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">归属厂商</span>
-                    <span className="font-medium text-slate-800">{upstreamOwnedBy}</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-slate-500">发现 / 实测</span>
-                    <span className="font-medium text-slate-800 tabular-nums">
-                      {model.userDiscoveredCount} 人发现 · {verifiedCount} 人实测
-                    </span>
-                  </div>
-                  {typeof model.benchmarkMetadata?.description === 'string' &&
-                    model.benchmarkMetadata.description && (
-                      <div className="pt-2 border-t border-slate-100">
-                        <div className="text-slate-500 mb-1">上游原始描述：</div>
-                        <p className="text-slate-700 leading-relaxed whitespace-pre-wrap break-words">
-                          {upstreamDescription}
-                        </p>
-                      </div>
-                    )}
+                <div className="rounded-xl bg-white border border-slate-200 p-3.5 text-xs">
+                  <p className="text-slate-700 leading-relaxed whitespace-pre-wrap break-words">
+                    {upstreamDescription}
+                  </p>
                 </div>
               </div>
             )}
@@ -576,28 +550,24 @@ export function RouteEditorDrawer({
 
             <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-semibold text-slate-900">2. 协议路由与参数规格</h3>
+                <div className="flex flex-wrap items-center gap-2">
+                  <h3 className="text-sm font-semibold text-slate-900">2. 协议路由与参数规格</h3>
+                  <select
+                    aria-label="切换路由操作"
+                    value={activeOperation}
+                    onChange={(e) => switchOperation(e.target.value as ProviderOperation)}
+                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-indigo-700 cursor-pointer"
+                  >
+                    {PROVIDER_OPERATIONS.map((operation) => (
+                      <option key={operation} value={operation}>
+                        {OPERATION_LABELS[operation]}
+                        {routeForOperation(model, operation) ? '（已配置）' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex flex-wrap gap-0.5 rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
-                    {PROVIDER_OPERATIONS.map((operation) => (
-                      <button
-                        key={operation}
-                        type="button"
-                        onClick={() => switchOperation(operation)}
-                        aria-pressed={activeOperation === operation}
-                        title={operation}
-                        className={`px-2.5 py-1 rounded-md font-medium transition cursor-pointer ${
-                          activeOperation === operation
-                            ? 'bg-white text-indigo-700 shadow-2xs'
-                            : 'text-slate-600 hover:text-slate-900'
-                        }`}
-                      >
-                        {OPERATION_LABELS[operation]}
-                      </button>
-                    ))}
-                  </div>
-
                   <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
                     <button
                       type="button"
@@ -671,22 +641,22 @@ export function RouteEditorDrawer({
 
               {saveTplOpen && (
                 <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5 text-xs">
-                  <div className="font-semibold text-slate-800">
-                    将当前路由配置另存为数据库动态快捷模板
-                  </div>
+                  <div className="font-semibold text-slate-800">另存为快捷配置模板</div>
                   <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                     <input
                       type="text"
+                      aria-label="模板标识"
                       value={newTplKey}
                       onChange={(e) => setNewTplKey(e.target.value)}
-                      placeholder="唯一键 templateKey（如 custom-kling-v4）"
+                      placeholder="模板标识（如 custom-kling-v4）"
                       className="px-3 py-1.5 rounded-lg border border-slate-300 font-mono bg-white"
                     />
                     <input
                       type="text"
+                      aria-label="模板名称"
                       value={newTplLabel}
                       onChange={(e) => setNewTplLabel(e.target.value)}
-                      placeholder="展示标题（如 可灵 v4 高清模板）"
+                      placeholder="模板名称（如 可灵 v4 高清模板）"
                       className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
                     />
                   </div>
@@ -704,7 +674,7 @@ export function RouteEditorDrawer({
                       onClick={() => void handleSaveAsTemplate()}
                       className="px-3 py-1 rounded bg-slate-900 text-white disabled:opacity-40 cursor-pointer"
                     >
-                      {savingTpl ? '保存中…' : '确认存入模板表'}
+                      {savingTpl ? '保存中…' : '保存模板'}
                     </button>
                   </div>
                 </div>

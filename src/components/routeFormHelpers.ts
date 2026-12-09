@@ -11,6 +11,93 @@ export interface RouteFormDrivers {
   audio?: string[];
 }
 
+export const KLING_IMAGE_ENDPOINTS = [
+  {
+    submitPath: '/kling/v1/images/generations',
+    label: '标准生图 (/kling/v1/images/generations)',
+    referenceFormat: 'image' as const,
+    maxReferenceImages: 1,
+  },
+  {
+    submitPath: '/kling/v1/images/omni-image',
+    label: 'Omni 融合生图 (/kling/v1/images/omni-image)',
+    referenceFormat: 'image_list' as const,
+    maxReferenceImages: 16,
+  },
+] as const;
+
+export const IMAGE_DRIVER_DEFAULTS = {
+  'volcengine-ark-images': {
+    vendor: 'volcengine',
+    submitPath: '/volc/api/v3/images/generations',
+    requiresAsync: false,
+  },
+  'openai-images': {
+    vendor: 'openai',
+    submitPath: '/v1/images/generations',
+    editPath: '/v1/images/edits',
+    requiresAsync: false,
+  },
+  'kling-images': {
+    vendor: 'kling',
+    submitPath: '/kling/v1/images/generations',
+    requiresAsync: true,
+  },
+  'vidu-images': {
+    vendor: 'vidu',
+    submitPath: '/vidu/ent/v2/reference2image',
+    queryPathTemplate: '/vidu/ent/v2/tasks/{task_id}/creations',
+    requiresAsync: true,
+  },
+} as const;
+
+export type KnownImageDriver = keyof typeof IMAGE_DRIVER_DEFAULTS;
+
+export function isKnownImageDriver(driver: string): driver is KnownImageDriver {
+  return Object.hasOwn(IMAGE_DRIVER_DEFAULTS, driver);
+}
+
+export function findKlingImageEndpoint(submitPath: string) {
+  const trimmed = submitPath.trim();
+  return KLING_IMAGE_ENDPOINTS.find((item) => item.submitPath === trimmed) ?? null;
+}
+
+export function deriveImageQueryPath(driver: string, submitPath: string): string {
+  if (driver === 'vidu-images') {
+    return IMAGE_DRIVER_DEFAULTS['vidu-images'].queryPathTemplate;
+  }
+  if (driver === 'kling-images') {
+    const trimmed = submitPath.trim();
+    return trimmed ? `${trimmed}/{task_id}` : '';
+  }
+  return '';
+}
+
+export function defaultRouteSourceVersion(now = new Date()): string {
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+}
+
+export function ensureRouteProvenance(route: RouteDraft): RouteDraft {
+  const sourceKind =
+    route.sourceKind === 'protocol-reference' || route.sourceKind === 'runtime-observation'
+      ? route.sourceKind
+      : 'protocol-reference';
+  const source =
+    typeof route.source === 'string' && route.source.trim() ? route.source : 'admin-console';
+  const sourceVersion =
+    typeof route.sourceVersion === 'string' && route.sourceVersion.trim()
+      ? route.sourceVersion
+      : defaultRouteSourceVersion();
+  if (
+    route.sourceKind === sourceKind &&
+    route.source === source &&
+    route.sourceVersion === sourceVersion
+  ) {
+    return route;
+  }
+  return { ...route, sourceKind, source, sourceVersion };
+}
+
 export const VIDEO_MODE_OPTIONS = [
   { value: 'text_to_video', label: '文生视频' },
   { value: 'first_frame', label: '首帧图生' },
@@ -188,8 +275,8 @@ export function createScaffoldRoute(
     operation,
     enabled: true,
     sourceKind: 'protocol-reference',
-    source: '',
-    sourceVersion: '',
+    source: 'admin-console',
+    sourceVersion: defaultRouteSourceVersion(),
   };
   if (operation === 'chat') {
     return {
@@ -203,18 +290,24 @@ export function createScaffoldRoute(
     };
   }
   if (operation === 'image.generate') {
+    const driver = drivers.image[0] ?? '';
+    const defaults = isKnownImageDriver(driver) ? IMAGE_DRIVER_DEFAULTS[driver] : null;
+    const submitPath = defaults?.submitPath ?? '';
+    const requiresAsync = defaults?.requiresAsync ?? false;
+    const queryPathTemplate = deriveImageQueryPath(driver, submitPath);
     return {
       ...base,
       operation: 'image.generate',
       classification: 'image',
-      vendor: '',
-      driver: drivers.image[0] ?? '',
-      submitPath: '',
+      vendor: defaults?.vendor ?? '',
+      driver,
+      submitPath,
+      ...(queryPathTemplate ? { queryPathTemplate } : {}),
       paramSpec: {
         supportedOperations: ['generate'],
-        requiresAsync: false,
+        requiresAsync,
         maxN: 1,
-        allowExplicitN: true,
+        allowExplicitN: driver !== 'vidu-images',
         allowedSizes: null,
         allowCustomDimensions: false,
         maxReferenceImages: 0,
@@ -228,10 +321,12 @@ export function createScaffoldRoute(
         allowOutputCompression: false,
         allowUserField: false,
         allowedAspectRatios: [],
-        allowWatermarkOverride: false,
-        async: null,
+        allowWatermarkOverride: driver === 'volcengine-ark-images',
+        async: requiresAsync
+          ? { operations: ['generate'], maxQueries: 120, maxAgeSeconds: 600 }
+          : null,
       },
-      requestDefaults: {},
+      requestDefaults: driver === 'volcengine-ark-images' ? { watermark: false } : {},
       outputSpec: { fixedOutputFormat: null },
     };
   }

@@ -5,11 +5,18 @@ import {
 } from './ImageResolutionMatrixEditor';
 import {
   DirectSizeRatioEditor,
-  DriverSpecificOptions,
-  OUTPUT_FORMAT_OPTIONS,
+  IMAGE_ASYNC_LIMITS,
+  ImageAdvancedProtocolDetails,
 } from './ImageRouteProtocolSections';
 import type { RouteDraft } from './routeFormHelpers';
-import { imageRouteChoices } from './routeFormHelpers';
+import {
+  deriveImageQueryPath,
+  findKlingImageEndpoint,
+  IMAGE_DRIVER_DEFAULTS,
+  imageRouteChoices,
+  isKnownImageDriver,
+  KLING_IMAGE_ENDPOINTS,
+} from './routeFormHelpers';
 
 interface ImageRouteFormProps {
   routeDraft: RouteDraft;
@@ -21,10 +28,6 @@ interface ImageRouteFormProps {
   onChange: (next: RouteDraft) => void;
 }
 
-const IMAGE_ASYNC_LIMITS = {
-  maxQueries: { min: 1, max: 200 },
-  maxAgeSeconds: { min: 1, max: 86400 },
-};
 const IMAGE_OUTPUT_LIMITS = { min: 1, max: 16 };
 
 interface ImageAsyncDraft {
@@ -37,18 +40,95 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
   const spec = route.paramSpec as Record<string, unknown> | undefined;
   if (!spec) return route;
 
-  const openAi = route.driver === 'openai-images';
-  const hasReferences = Number(spec.maxReferenceImages) > 0;
+  const driver = String(route.driver ?? '');
+  const known = isKnownImageDriver(driver);
+  const nextRoute: RouteDraft = { ...route };
+  const nextSpec: Record<string, unknown> = { ...spec };
+  const requestDefaults = { ...(route.requestDefaults as Record<string, unknown> | undefined) };
+
+  delete requestDefaults.sequentialImageGeneration;
+  delete requestDefaults.stream;
+  if (driver !== 'volcengine-ark-images') {
+    delete requestDefaults.watermark;
+    delete requestDefaults.responseFormat;
+  } else if (requestDefaults.responseFormat === 'b64_json') {
+    delete requestDefaults.responseFormat;
+  }
+  if (driver !== 'kling-images') {
+    delete requestDefaults.referenceFormat;
+  }
+
+  if (known) {
+    const defaults = IMAGE_DRIVER_DEFAULTS[driver];
+    nextRoute.vendor = defaults.vendor;
+    if (!String(nextRoute.submitPath ?? '').trim()) {
+      nextRoute.submitPath = defaults.submitPath;
+    }
+  }
+
+  if (driver === 'volcengine-ark-images') {
+    delete nextRoute.editPath;
+    delete nextRoute.queryPathTemplate;
+    nextSpec.requiresAsync = false;
+    nextSpec.async = null;
+    if (typeof requestDefaults.watermark !== 'boolean') {
+      requestDefaults.watermark = false;
+      nextSpec.allowWatermarkOverride = true;
+    }
+  } else if (driver === 'openai-images') {
+    delete nextRoute.queryPathTemplate;
+    nextSpec.requiresAsync = false;
+    nextSpec.async = null;
+    if (Number(nextSpec.maxReferenceImages ?? 0) > 0) {
+      if (!String(nextRoute.editPath ?? '').trim()) {
+        nextRoute.editPath = IMAGE_DRIVER_DEFAULTS['openai-images'].editPath;
+      }
+    } else {
+      delete nextRoute.editPath;
+    }
+  } else if (driver === 'kling-images') {
+    delete nextRoute.editPath;
+    delete nextSpec.resolutionSizeMap;
+    nextSpec.requiresAsync = true;
+    const submitPath = String(nextRoute.submitPath ?? '').trim();
+    const queryPath = deriveImageQueryPath('kling-images', submitPath);
+    if (queryPath) nextRoute.queryPathTemplate = queryPath;
+    else delete nextRoute.queryPathTemplate;
+    const endpoint = findKlingImageEndpoint(submitPath);
+    let maxRef = Number(nextSpec.maxReferenceImages ?? 0);
+    if (endpoint && endpoint.maxReferenceImages === 1 && maxRef > 1) {
+      maxRef = 1;
+      nextSpec.maxReferenceImages = 1;
+    }
+    if (maxRef <= 0) {
+      delete requestDefaults.referenceFormat;
+    } else if (endpoint) {
+      requestDefaults.referenceFormat = endpoint.referenceFormat;
+    }
+  } else if (driver === 'vidu-images') {
+    delete nextRoute.editPath;
+    delete nextSpec.resolutionSizeMap;
+    nextSpec.requiresAsync = true;
+    nextRoute.queryPathTemplate = IMAGE_DRIVER_DEFAULTS['vidu-images'].queryPathTemplate;
+    nextSpec.maxN = 1;
+    nextSpec.allowExplicitN = false;
+  }
+
+  const openAi = driver === 'openai-images';
+  const hasReferences = Number(nextSpec.maxReferenceImages ?? 0) > 0;
   const canEdit = openAi && hasReferences;
   const supportedOperations = canEdit ? ['generate', 'edit'] : ['generate'];
-  const async = spec.async as ImageAsyncDraft | null | undefined;
+  const asyncDraft = nextSpec.async as ImageAsyncDraft | null | undefined;
+  const requiresAsync = Boolean(nextSpec.requiresAsync);
   const operations = supportedOperations.filter(
     (operation) =>
-      async?.operations?.includes(operation) || (operation === 'generate' && spec.requiresAsync),
+      asyncDraft?.operations?.includes(operation) || (operation === 'generate' && requiresAsync),
   );
-  const matrix = readResolutionMatrix(spec);
+  const matrix = readResolutionMatrix(nextSpec);
   const matrixBounds = matrix && deriveMatrixBounds(matrix);
-  const requestDefaults = { ...(route.requestDefaults as Record<string, unknown> | undefined) };
+  if (driver === 'volcengine-ark-images' && !matrix) {
+    nextSpec.allowedAspectRatios = [];
+  }
   if (
     matrixBounds &&
     typeof requestDefaults.defaultSize === 'string' &&
@@ -58,21 +138,21 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
   }
 
   return {
-    ...route,
+    ...nextRoute,
     requestDefaults,
     paramSpec: {
-      ...spec,
+      ...nextSpec,
       ...matrixBounds,
       supportedOperations,
       allowGenerateReferences: !openAi && hasReferences,
-      allowMaskPng: canEdit && spec.allowMaskPng === true,
+      allowMaskPng: canEdit && nextSpec.allowMaskPng === true,
       allowOutpaintGeometry: false,
       async:
-        async || spec.requiresAsync
+        requiresAsync || (!known && asyncDraft)
           ? {
               operations: operations.length ? operations : ['generate'],
-              maxQueries: async?.maxQueries ?? 120,
-              maxAgeSeconds: async?.maxAgeSeconds ?? 600,
+              maxQueries: asyncDraft?.maxQueries ?? 120,
+              maxAgeSeconds: asyncDraft?.maxAgeSeconds ?? 600,
             }
           : null,
     },
@@ -89,9 +169,15 @@ export function ImageRouteForm({
   const requestDefaults = (routeDraft.requestDefaults as Record<string, unknown> | undefined) ?? {};
   const outputSpec = (routeDraft.outputSpec as Record<string, unknown> | undefined) ?? {};
   const driverValue = String(routeDraft.driver ?? '');
+  const knownDriver = isKnownImageDriver(driverValue);
   const driverOptions =
     driverValue && !drivers.includes(driverValue) ? [driverValue, ...drivers] : drivers;
   const supportsMatrix = driverValue === 'openai-images' || driverValue === 'volcengine-ark-images';
+  const isVidu = driverValue === 'vidu-images';
+  const isKling = driverValue === 'kling-images';
+  const currentSubmitPath = String(routeDraft.submitPath ?? '');
+  const klingEndpoint = isKling ? findKlingImageEndpoint(currentSubmitPath) : null;
+  const maxRefLimit = klingEndpoint?.maxReferenceImages ?? 16;
   const resolutionMatrix = readResolutionMatrix(paramSpec);
   const updateRoute = (next: RouteDraft) => onChange(normalizeImageRouteDraft(next));
 
@@ -135,15 +221,24 @@ export function ImageRouteForm({
     }
     if (nextDriver !== 'volcengine-ark-images') {
       delete nextDefaults.watermark;
-      delete nextDefaults.sequentialImageGeneration;
     }
+    delete nextDefaults.sequentialImageGeneration;
+    delete nextDefaults.stream;
+    delete nextDefaults.responseFormat;
+
     const nextDraft: RouteDraft = {
       ...routeDraft,
       driver: nextDriver,
       paramSpec: nextSpec,
       requestDefaults: nextDefaults,
     };
+    if (isKnownImageDriver(nextDriver)) {
+      nextDraft.submitPath = IMAGE_DRIVER_DEFAULTS[nextDriver].submitPath;
+    }
     if (nextDriver !== 'openai-images') delete nextDraft.editPath;
+    if (nextDriver === 'volcengine-ark-images' || nextDriver === 'openai-images') {
+      delete nextDraft.queryPathTemplate;
+    }
     updateRoute(nextDraft);
   };
 
@@ -182,21 +277,11 @@ export function ImageRouteForm({
   const ratioChips = [...new Set([...dynamicUiHints.ratios, ...allowedAspectRatios])];
   const maxRefImages = Number(paramSpec.maxReferenceImages ?? 0);
   const currentDefaultSize = String(requestDefaults.defaultSize ?? '');
+  const isAsyncActive = Boolean(paramSpec.requiresAsync) || Boolean(asyncSpec);
 
   return (
     <div className="space-y-4 text-xs">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div>
-          <label className="block font-medium text-slate-700 mb-1">原厂标识</label>
-          <input
-            type="text"
-            aria-label="原厂标识"
-            value={String(routeDraft.vendor ?? '')}
-            onChange={(e) => updateRoute({ ...routeDraft, vendor: e.target.value })}
-            placeholder="volcengine / kling / vidu / openai"
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-          />
-        </div>
+      <div className={`grid grid-cols-1 gap-3 ${isKling ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
         <div>
           <label className="block font-medium text-slate-700 mb-1">协议驱动</label>
           <select
@@ -212,6 +297,26 @@ export function ImageRouteForm({
             ))}
           </select>
         </div>
+        {isKling && (
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">可灵接口模式</label>
+            <select
+              aria-label="可灵接口端点"
+              value={currentSubmitPath}
+              onChange={(e) => updateRoute({ ...routeDraft, submitPath: e.target.value })}
+              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+            >
+              {KLING_IMAGE_ENDPOINTS.map((ep) => (
+                <option key={ep.submitPath} value={ep.submitPath}>
+                  {ep.label}
+                </option>
+              ))}
+              {currentSubmitPath && !klingEndpoint && (
+                <option value={currentSubmitPath}>自定义路径 ({currentSubmitPath})</option>
+              )}
+            </select>
+          </div>
+        )}
         <div className="flex items-end pb-1">
           <label className="inline-flex items-center gap-2 cursor-pointer">
             <input
@@ -225,70 +330,42 @@ export function ImageRouteForm({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div>
-          <label className="block font-medium text-slate-700 mb-1">提交路径</label>
-          <input
-            type="text"
-            aria-label="提交路径"
-            value={String(routeDraft.submitPath ?? '')}
-            onChange={(e) => updateRoute({ ...routeDraft, submitPath: e.target.value })}
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-          />
-        </div>
-        {driverValue === 'openai-images' && (
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">编辑路径 (editPath)</label>
-            <input
-              type="text"
-              aria-label="编辑路径"
-              required={maxRefImages > 0}
-              value={String(routeDraft.editPath ?? '')}
-              onChange={(e) => {
-                const next = { ...routeDraft };
-                if (e.target.value.trim()) next.editPath = e.target.value.trim();
-                else delete next.editPath;
-                updateRoute(next);
-              }}
-              placeholder="如 /v1/images/edits（支持编辑时必填）"
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-            />
-          </div>
-        )}
-      </div>
-
       <div className="space-y-4 pt-3 border-t border-slate-100">
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+        <div className={`grid grid-cols-2 gap-3 ${isVidu ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
+          {!isVidu && (
+            <div>
+              <label className="block font-medium text-slate-700 mb-1">最大输出张数</label>
+              <input
+                type="number"
+                {...IMAGE_OUTPUT_LIMITS}
+                aria-label="最大输出张数"
+                value={Number(paramSpec.maxN ?? 1)}
+                onChange={(e) => {
+                  const maxN = Number(e.target.value);
+                  if (
+                    !Number.isInteger(maxN) ||
+                    maxN < IMAGE_OUTPUT_LIMITS.min ||
+                    maxN > IMAGE_OUTPUT_LIMITS.max
+                  )
+                    return;
+                  updateParamSpec({
+                    maxN,
+                    allowExplicitN: maxN > 1 ? true : (paramSpec.allowExplicitN ?? true),
+                  });
+                }}
+                className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+              />
+            </div>
+          )}
           <div>
-            <label className="block font-medium text-slate-700 mb-1">最大输出张数</label>
-            <input
-              type="number"
-              {...IMAGE_OUTPUT_LIMITS}
-              aria-label="最大输出张数"
-              value={Number(paramSpec.maxN ?? 1)}
-              onChange={(e) => {
-                const maxN = Number(e.target.value);
-                if (
-                  !Number.isInteger(maxN) ||
-                  maxN < IMAGE_OUTPUT_LIMITS.min ||
-                  maxN > IMAGE_OUTPUT_LIMITS.max
-                )
-                  return;
-                updateParamSpec({
-                  maxN,
-                  allowExplicitN: maxN > 1 ? true : (paramSpec.allowExplicitN ?? true),
-                });
-              }}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">最大参考图张数 (0..16)</label>
+            <label className="block font-medium text-slate-700 mb-1">
+              最大参考图张数 (0..{maxRefLimit})
+            </label>
             <input
               type="number"
               aria-label="最大参考图张数"
               min={0}
-              max={16}
+              max={maxRefLimit}
               value={maxRefImages}
               onChange={(e) => updateParamSpec({ maxReferenceImages: Number(e.target.value) })}
               className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
@@ -328,101 +405,7 @@ export function ImageRouteForm({
               />
             )}
           </div>
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">固定输出格式</label>
-            <select
-              aria-label="固定输出格式"
-              value={String(outputSpec.fixedOutputFormat ?? '')}
-              onChange={(e) =>
-                updateRoute({
-                  ...routeDraft,
-                  outputSpec: { fixedOutputFormat: e.target.value || null },
-                })
-              }
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-            >
-              <option value="">不固定</option>
-              {OUTPUT_FORMAT_OPTIONS.map((fmt) => (
-                <option key={fmt} value={fmt}>
-                  {fmt}
-                </option>
-              ))}
-            </select>
-          </div>
         </div>
-
-        <div className="flex flex-wrap gap-4">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={Boolean(paramSpec.requiresAsync)}
-              onChange={(e) => {
-                const checked = e.target.checked;
-                updateParamSpec({
-                  requiresAsync: checked,
-                  async: checked ? { ...asyncSettings, operations: asyncSpec?.operations } : null,
-                });
-              }}
-              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-            />
-            <span>异步模式</span>
-          </label>
-        </div>
-
-        {asyncSpec && (
-          <div className="grid grid-cols-2 gap-3 rounded-lg bg-slate-50 border border-slate-200 p-3">
-            <div className="col-span-2">
-              <label className="block font-medium text-slate-700 mb-1">
-                异步查询模板（含 {'{task_id}'}）
-              </label>
-              <input
-                type="text"
-                aria-label="异步查询模板"
-                value={String(routeDraft.queryPathTemplate ?? '')}
-                onChange={(e) => {
-                  const next = { ...routeDraft };
-                  if (e.target.value.trim()) next.queryPathTemplate = e.target.value.trim();
-                  else delete next.queryPathTemplate;
-                  updateRoute(next);
-                }}
-                placeholder="如 /kling/v1/images/generations/{task_id}"
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="route-image-max-queries"
-                className="block font-medium text-slate-700 mb-1"
-              >
-                最大轮询次数
-              </label>
-              <input
-                id="route-image-max-queries"
-                type="number"
-                {...IMAGE_ASYNC_LIMITS.maxQueries}
-                value={asyncSettings.maxQueries}
-                onChange={(e) => updateImageAsyncLimit('maxQueries', e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="route-image-max-age-seconds"
-                className="block font-medium text-slate-700 mb-1"
-              >
-                最长异步等待秒数
-              </label>
-              <input
-                id="route-image-max-age-seconds"
-                type="number"
-                {...IMAGE_ASYNC_LIMITS.maxAgeSeconds}
-                value={asyncSettings.maxAgeSeconds}
-                onChange={(e) => updateImageAsyncLimit('maxAgeSeconds', e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
-              />
-            </div>
-          </div>
-        )}
 
         {supportsMatrix && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -467,15 +450,28 @@ export function ImageRouteForm({
             ratioChips={ratioChips}
             allowedSizes={allowedSizes}
             allowedAspectRatios={allowedAspectRatios}
+            showAspectRatios={driverValue !== 'volcengine-ark-images'}
             onSizesChange={updateDirectSizes}
             onRatiosChange={(next) => updateParamSpec({ allowedAspectRatios: next })}
           />
         )}
 
-        <DriverSpecificOptions
-          driver={driverValue}
-          requestDefaults={requestDefaults}
-          onRequestDefaultsPatch={updateRequestDefaults}
+        <ImageAdvancedProtocolDetails
+          routeDraft={routeDraft}
+          driverValue={driverValue}
+          knownDriver={knownDriver}
+          isAsyncActive={isAsyncActive}
+          maxRefImages={maxRefImages}
+          fixedOutputFormat={String(outputSpec.fixedOutputFormat ?? '')}
+          asyncSettings={asyncSettings}
+          onUpdateRoute={updateRoute}
+          onToggleAsync={(checked) =>
+            updateParamSpec({
+              requiresAsync: checked,
+              async: checked ? { ...asyncSettings, operations: asyncSpec?.operations } : null,
+            })
+          }
+          onAsyncLimitChange={updateImageAsyncLimit}
         />
       </div>
     </div>

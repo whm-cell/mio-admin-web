@@ -24,6 +24,8 @@ function declaration(operation: ProviderOperation) {
     vendor: 'fixture-vendor',
     enabled: true,
     submitPath: `/fixture/${operation}`,
+    sourceKind: 'protocol-reference',
+    source: 'fixture-doc',
     sourceVersion: 'stored-2',
     ...(operation === 'image.generate'
       ? {
@@ -184,8 +186,15 @@ function drawer(
   };
 }
 
-function operationButton(tree: ReactNode, operation: ProviderOperation) {
-  return element(tree, (node) => node.type === 'button' && node.props.title === operation);
+function operationSelect(tree: ReactNode) {
+  return element(
+    tree,
+    (node) => node.type === 'select' && node.props['aria-label'] === '切换路由操作',
+  );
+}
+
+function selectOperation(tree: ReactNode, operation: ProviderOperation) {
+  fire(operationSelect(tree), 'onChange', { target: { value: operation } });
 }
 
 function templateButton(tree: ReactNode, tpl: RouteTemplateItem) {
@@ -272,9 +281,9 @@ describe('model route drawer', () => {
         }),
       ),
     );
-    fire(operationButton(ui.view(), 'image.generate'), 'onClick');
+    selectOperation(ui.view(), 'image.generate');
     expect(renderToStaticMarkup(ui.view())).not.toContain('从 OneLink 拉取规格');
-    fire(operationButton(ui.view(), 'chat'), 'onClick');
+    selectOperation(ui.view(), 'chat');
 
     fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
     expect(button(ui.view(), '从 OneLink 拉取规格').props.disabled).toBe(true);
@@ -379,13 +388,13 @@ describe('model route drawer', () => {
       finish = resolve;
     });
     fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
-    fire(operationButton(ui.view(), 'image.generate'), 'onClick');
+    selectOperation(ui.view(), 'image.generate');
     expect(renderToStaticMarkup(ui.view())).not.toContain('从 OneLink 拉取规格');
     expect(ui.fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
     const second = specsResponse(specResult());
     finish(second);
     await vi.waitFor(() => expect(second.bodyUsed).toBe(true));
-    expect(operationButton(ui.view(), 'image.generate').props['aria-pressed']).toBe(true);
+    expect(operationSelect(ui.view()).props.value).toBe('image.generate');
     expect(ui.requests()).toHaveLength(2);
   });
 
@@ -395,8 +404,8 @@ describe('model route drawer', () => {
       const ui = drawer();
       const confirm = vi.fn(() => true);
       vi.stubGlobal('window', { confirm });
-      fire(operationButton(ui.view(), operation), 'onClick');
-      expect(operationButton(ui.view(), operation).props['aria-pressed']).toBe(true);
+      selectOperation(ui.view(), operation);
+      expect(operationSelect(ui.view()).props.value).toBe(operation);
       const html = renderToStaticMarkup(ui.view());
       for (const other of PROVIDER_OPERATIONS) {
         expect(html.includes(template(other).label)).toBe(other === operation);
@@ -418,6 +427,7 @@ describe('model route drawer', () => {
       expect(confirm).toHaveBeenCalledWith(
         expect.stringContaining(`${rawModelId} 的 ${operation}`),
       );
+      expect(confirm).not.toHaveBeenCalledWith(expect.stringContaining('ADAPTER_PENDING'));
       expect(ui.requests()).toEqual([
         {
           path: '/api/v1/admin/routes',
@@ -428,13 +438,24 @@ describe('model route drawer', () => {
     },
   );
 
-  it('chooses video and configured voice operations and counts every operation verification', () => {
+  it('chooses video and configured voice operations and keeps left sidebar focused on templates and upstream description', () => {
     const video = drawer({ ...model, category: 'video' });
-    expect(operationButton(video.view(), 'video.generate').props['aria-pressed']).toBe(true);
-    expect(renderToStaticMarkup(video.view())).toContain('5 人发现 · 21 人实测');
+    expect(operationSelect(video.view()).props.value).toBe('video.generate');
+    const videoHtml = renderToStaticMarkup(video.view());
+    expect(videoHtml).not.toContain('人发现');
+    expect(videoHtml).not.toContain('route-import');
+    expect(videoHtml).not.toContain('上游原始描述');
+
+    const withDesc = drawer({
+      ...model,
+      category: 'video',
+      benchmarkMetadata: { description: '官方文生视频模型说明' },
+    });
+    expect(renderToStaticMarkup(withDesc.view())).toContain('上游原始描述');
+    expect(renderToStaticMarkup(withDesc.view())).toContain('官方文生视频模型说明');
 
     const voice = drawer({ ...model, category: 'voice', audioRoutes: model.audioRoutes.slice(-1) });
-    expect(operationButton(voice.view(), 'audio.clone').props['aria-pressed']).toBe(true);
+    expect(operationSelect(voice.view()).props.value).toBe('audio.clone');
     fire(button(voice.view(), 'JSON'), 'onClick');
     expect(JSON.parse(String(jsonField(voice.view()).props.value))).toEqual(
       declaration('audio.clone'),
@@ -444,7 +465,7 @@ describe('model route drawer', () => {
   it('starts unconfigured voice with the matching database template, or leaves the JSON blank', () => {
     const voice = { ...unroutedModel, category: 'voice' } as const;
     const matching = drawer(voice, [template('image.generate'), template('audio.tts')]);
-    expect(operationButton(matching.view(), 'audio.tts').props['aria-pressed']).toBe(true);
+    expect(operationSelect(matching.view()).props.value).toBe('audio.tts');
     fire(button(matching.view(), 'JSON'), 'onClick');
     expect(JSON.parse(String(jsonField(matching.view()).props.value))).toEqual({
       ...template('audio.tts').routeTemplate,
@@ -481,7 +502,7 @@ describe('model route drawer', () => {
     fire(jsonField(ui.view()), 'onChange', { target: { value: text } });
     fire(button(ui.view(), 'JSON'), 'onClick');
     fire(button(ui.view(), '表单'), 'onClick');
-    expect(operationButton(ui.view(), 'video.generate').props['aria-pressed']).toBe(true);
+    expect(operationSelect(ui.view()).props.value).toBe('video.generate');
     expect(entersVisualMode(ui.view())).toBe(true);
     expect(renderToStaticMarkup(ui.view())).toContain('支持视频模式');
   });
@@ -556,7 +577,7 @@ describe('model route drawer', () => {
     const rawVideo = `  ${JSON.stringify(videoDraft, null, 4)}\n`;
     fire(jsonField(ui.view()), 'onChange', { target: { value: rawVideo } });
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
-    expect(operationButton(ui.view(), 'video.generate').props['aria-pressed']).toBe(true);
+    expect(operationSelect(ui.view()).props.value).toBe('video.generate');
     expect(jsonField(ui.view()).props.value).toBe(rawVideo);
     expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
       declaration('video.generate'),
@@ -572,7 +593,7 @@ describe('model route drawer', () => {
     expect(snapshots(ui.view())).toEqual([]);
     expect(ui.requests()).toEqual([]);
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
-    expect(operationButton(ui.view(), 'audio.tts').props['aria-pressed']).toBe(true);
+    expect(operationSelect(ui.view()).props.value).toBe('audio.tts');
     expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
       declaration('audio.tts'),
       { ...voiceDraft, rawModelId },
@@ -602,9 +623,24 @@ describe('model route drawer', () => {
     fire(templateButton(ui.view(), imageTemplate), 'onClick');
     expect(snapshots(ui.view())).toEqual([]);
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    const previewHtml = renderToStaticMarkup(ui.view());
+    expect(previewHtml).toContain('查看前后 JSON 差异');
+    expect(previewHtml).not.toMatch(/<details[^>]*open[^>]*>[^]*查看前后 JSON 差异/);
     expect(snapshots(ui.view()).map((json) => JSON.parse(json) as unknown)).toEqual([
       declaration('image.generate'),
-      { ...imageTemplate.routeTemplate, rawModelId },
+      {
+        ...imageTemplate.routeTemplate,
+        rawModelId,
+        requestDefaults: {},
+        paramSpec: {
+          ...(imageTemplate.routeTemplate.paramSpec as Record<string, unknown>),
+          supportedOperations: ['generate'],
+          allowGenerateReferences: false,
+          allowMaskPng: false,
+          allowOutpaintGeometry: false,
+          async: null,
+        },
+      },
     ]);
     expect(ui.requests()).toEqual([]);
   });
@@ -997,17 +1033,20 @@ describe('model route drawer', () => {
       };
       fire(jsonField(ui.view()), 'onChange', { target: { value: JSON.stringify(snapshot) } });
       fire(button(ui.view(), '另存为快捷模板'), 'onClick');
-      for (const [name, value] of [
-        ['唯一键 templateKey', 'fixture-template'],
-        ['展示标题', '测试模板'],
+      const saveModalHtml = renderToStaticMarkup(ui.view());
+      expect(saveModalHtml).not.toContain('templateKey');
+      expect(saveModalHtml).not.toContain('确认存入模板表');
+      for (const [label, value] of [
+        ['模板标识', 'fixture-template'],
+        ['模板名称', '测试模板'],
       ]) {
         fire(
-          element(ui.view(), (node) => String(node.props.placeholder).startsWith(name)),
+          element(ui.view(), (node) => node.type === 'input' && node.props['aria-label'] === label),
           'onChange',
           { target: { value } },
         );
       }
-      fire(button(ui.view(), '确认存入模板表'), 'onClick');
+      fire(button(ui.view(), '保存模板'), 'onClick');
       await vi.waitFor(() => expect(ui.onTemplateSaved).toHaveBeenCalledTimes(1));
       const routeTemplate: Record<string, unknown> = { ...snapshot };
       delete routeTemplate.rawModelId;
@@ -1047,7 +1086,41 @@ describe('model route drawer', () => {
     expect(button(music.view(), 'JSON').props['aria-pressed']).toBe(true);
     fire(templateButton(music.view(), template('image.generate')), 'onClick');
     expect(button(music.view(), '表单').props['aria-pressed']).toBe(true);
-    expect(renderToStaticMarkup(music.view())).toContain('原厂标识');
+    expect(renderToStaticMarkup(music.view())).toContain('协议驱动');
+  });
+
+  it('auto-fills missing provenance defaults in visual mode while keeping source inputs collapsed', async () => {
+    const bareChat = {
+      rawModelId,
+      operation: 'chat' as const,
+      driver: 'openai-compatible',
+      vendor: 'openai',
+      enabled: true,
+      submitPath: '/v1/chat/completions',
+      source: '',
+      sourceVersion: '',
+    };
+    const ui = drawer({ ...model, category: 'chat', chatRoute: bareChat });
+    const html = renderToStaticMarkup(ui.view());
+    expect(html).toContain('依据与来源设置');
+    expect(html).toContain('admin-console');
+    const sourceDetails = element(
+      ui.view(),
+      (node) =>
+        node.type === 'details' && textContent(node.props.children).includes('依据与来源设置'),
+    );
+    expect(sourceDetails.props.open).toBeUndefined();
+
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+    await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledTimes(1));
+    expect(ui.requests()[0]!.body).toMatchObject({
+      route: {
+        sourceKind: 'protocol-reference',
+        source: 'admin-console',
+        sourceVersion: expect.stringMatching(/^\d{4}-\d{2}$/),
+      },
+    });
   });
 
   it.each([
@@ -1055,7 +1128,7 @@ describe('model route drawer', () => {
     { referenceCount: 16, edit: true },
     { referenceCount: 4, edit: false },
   ])(
-    'preserves or derives OpenAI capabilities with $referenceCount references (user edited: $edit)',
+    'converges OpenAI image protocol deterministically and removes driver-specific options ($referenceCount refs, edited: $edit)',
     async ({ referenceCount, edit }) => {
       const openaiRoute = {
         rawModelId,
@@ -1066,6 +1139,8 @@ describe('model route drawer', () => {
         submitPath: '/v1/images/generations',
         editPath: '/v1/images/edits',
         queryPathTemplate: '/v1/images/jobs/{task_id}',
+        sourceKind: 'protocol-reference',
+        source: 'fixture-doc',
         sourceVersion: '1',
         paramSpec: {
           supportedOperations: ['generate', 'edit', 'outpaint'],
@@ -1093,7 +1168,12 @@ describe('model route drawer', () => {
             maxAgeSeconds: 600,
           },
         },
-        requestDefaults: { defaultSize: '1K', responseFormat: 'url' },
+        requestDefaults: {
+          defaultSize: '1K',
+          responseFormat: 'url',
+          sequentialImageGeneration: 'disabled',
+          stream: false,
+        },
         outputSpec: { fixedOutputFormat: null },
       };
       const frame = new HookFrame();
@@ -1125,9 +1205,9 @@ describe('model route drawer', () => {
 
       const markup = renderToStaticMarkup(view());
       expect(markup).not.toMatch(
-        /支持操作|允许调用方指定输出张数|允许文生图带参考图|允许自定义像素尺寸|允许用户水印偏好覆盖|允许画质|允许背景|允许审核级别|可选输出格式|allowMaskPng|允许输出压缩率|允许透传 user 标识/,
+        /原厂标识|OpenAI 默认返回格式|火山方舟 Ark 协议参数|可灵 Kling 协议参数|支持操作|允许调用方指定输出张数|允许文生图带参考图|允许自定义像素尺寸|允许用户水印偏好覆盖|允许画质|允许背景|允许审核级别|可选输出格式|allowMaskPng|允许输出压缩率|允许透传 user 标识/,
       );
-      expect(markup).toContain('异步查询模板');
+      expect(markup).toContain('高级协议与路径设置');
       if (edit) {
         const maxNInput = () =>
           element(
@@ -1135,7 +1215,6 @@ describe('model route drawer', () => {
             (node) => node.type === 'input' && node.props['aria-label'] === '最大输出张数',
           );
         expect(maxNInput().props).toMatchObject({ value: 1, min: 1, max: 16 });
-        expect(maxNInput().props.disabled).not.toBe(true);
         for (const value of ['', '0', '1.5', '17']) {
           fire(maxNInput(), 'onChange', { target: { value } });
           expect(maxNInput().props.value).toBe(1);
@@ -1151,26 +1230,16 @@ describe('model route drawer', () => {
           'onChange',
           { target: { value: String(referenceCount) } },
         );
-        fire(
-          element(
-            view(),
-            (node) => node.type === 'input' && node.props['aria-label'] === '编辑路径',
-          ),
-          'onChange',
-          { target: { value: '/v1/images/edits-v2' } },
-        );
-        fire(
-          element(
-            view(),
-            (node) => node.type === 'select' && node.props['aria-label'] === 'OpenAI 默认返回格式',
-          ),
-          'onChange',
-          { target: { value: 'b64_json' } },
-        );
-      } else {
-        fire(button(view(), 'JSON'), 'onClick');
-        expect(JSON.parse(String(jsonField(view()).props.value))).toEqual(openaiRoute);
-        fire(button(view(), '表单'), 'onClick');
+        if (referenceCount > 0) {
+          fire(
+            element(
+              view(),
+              (node) => node.type === 'input' && node.props['aria-label'] === '编辑路径',
+            ),
+            'onChange',
+            { target: { value: '/v1/images/edits-v2' } },
+          );
+        }
       }
 
       fire(button(view(), '预览差异并发布路由'), 'onClick');
@@ -1181,43 +1250,139 @@ describe('model route drawer', () => {
           route: Record<string, unknown>;
         }
       ).route;
-      expect(published.editPath).toBe(edit ? '/v1/images/edits-v2' : '/v1/images/edits');
-      if (edit) {
-        const operations = referenceCount > 0 ? ['generate', 'edit'] : ['generate'];
-        expect(published.paramSpec).toMatchObject({
-          supportedOperations: operations,
-          maxN: 2,
-          allowExplicitN: true,
-          maxReferenceImages: referenceCount,
-          allowGenerateReferences: false,
-          allowMaskPng: referenceCount > 0,
-          allowOutpaintGeometry: false,
-          async: { operations, maxQueries: 30, maxAgeSeconds: 600 },
-        });
-      } else {
-        expect(published).toEqual(openaiRoute);
-      }
-      expect((published.requestDefaults as Record<string, unknown>).responseFormat).toBe(
-        edit ? 'b64_json' : 'url',
+      expect(published.queryPathTemplate).toBeUndefined();
+      expect(published.editPath).toBe(
+        edit ? (referenceCount > 0 ? '/v1/images/edits-v2' : undefined) : '/v1/images/edits',
       );
+      expect(published.requestDefaults).toEqual({ defaultSize: '1K' });
+      const operations = (edit ? referenceCount : 4) > 0 ? ['generate', 'edit'] : ['generate'];
+      expect(published.paramSpec).toMatchObject({
+        supportedOperations: operations,
+        requiresAsync: false,
+        async: null,
+        maxN: edit ? 2 : 1,
+        maxReferenceImages: edit ? referenceCount : 4,
+        allowGenerateReferences: false,
+        allowMaskPng: (edit ? referenceCount : 4) > 0,
+        allowOutpaintGeometry: false,
+      });
 
-      // Switching driver to volcengine-ark-images shows Ark controls; switching to kling-images clears matrix & editPath
-      const driverSelect = element(
-        view(),
-        (node) => node.type === 'select' && node.props.value === 'openai-images',
-      );
-      fire(driverSelect, 'onChange', { target: { value: 'volcengine-ark-images' } });
-      expect(renderToStaticMarkup(view())).toContain('火山方舟 Ark 协议参数');
-      expect(renderToStaticMarkup(view())).toContain('分辨率档位 × 画幅比例像素矩阵');
+      // Switch to volcengine-ark-images: auto vendor/path/watermark, no DriverSpecificOptions, direct mode hides & clears aspect ratios
+      const driverSelect = () =>
+        element(
+          view(),
+          (node) => node.type === 'select' && node.props['aria-label'] === '协议驱动',
+        );
+      fire(driverSelect(), 'onChange', { target: { value: 'volcengine-ark-images' } });
+      const arkHtml = renderToStaticMarkup(view());
+      expect(arkHtml).not.toContain('火山方舟 Ark 协议参数');
+      expect(arkHtml).toContain('分辨率档位 × 画幅比例像素矩阵');
+      fire(button(view(), '直传尺寸与比例'), 'onClick');
+      const arkDirectHtml = renderToStaticMarkup(view());
+      expect(arkDirectHtml).not.toContain('可选画幅比例');
+      expect(arkDirectHtml).toContain('不支持独立画幅比例');
+      fire(button(view(), 'JSON'), 'onClick');
+      const arkJson = JSON.parse(String(jsonField(view()).props.value)) as Record<string, unknown>;
+      expect(arkJson).toMatchObject({
+        vendor: 'volcengine',
+        submitPath: '/volc/api/v3/images/generations',
+        requestDefaults: { defaultSize: '1K', watermark: false },
+        paramSpec: {
+          requiresAsync: false,
+          async: null,
+          allowedAspectRatios: [],
+          allowWatermarkOverride: true,
+        },
+      });
+      expect(arkJson.editPath).toBeUndefined();
+      fire(button(view(), '表单'), 'onClick');
 
-      const arkDriverSelect = element(
-        view(),
-        (node) => node.type === 'select' && node.props.value === 'volcengine-ark-images',
-      );
-      fire(arkDriverSelect, 'onChange', { target: { value: 'kling-images' } });
+      // Switch to kling-images: closed endpoint selector derives queryPathTemplate & referenceFormat, clamps standard refs to 1
+      fire(driverSelect(), 'onChange', { target: { value: 'kling-images' } });
       const klingHtml = renderToStaticMarkup(view());
-      expect(klingHtml).toContain('可灵 Kling 协议参数');
+      expect(klingHtml).not.toContain('可灵 Kling 协议参数');
       expect(klingHtml).not.toContain('分辨率档位 × 画幅比例像素矩阵');
+      fire(
+        element(
+          view(),
+          (node) => node.type === 'input' && node.props['aria-label'] === '最大参考图张数',
+        ),
+        'onChange',
+        { target: { value: '4' } },
+      );
+      fire(button(view(), 'JSON'), 'onClick');
+      expect(JSON.parse(String(jsonField(view()).props.value))).toMatchObject({
+        vendor: 'kling',
+        submitPath: '/kling/v1/images/generations',
+        queryPathTemplate: '/kling/v1/images/generations/{task_id}',
+        paramSpec: { requiresAsync: true, maxReferenceImages: 1 },
+        requestDefaults: { referenceFormat: 'image' },
+      });
+      fire(button(view(), '表单'), 'onClick');
+      fire(
+        element(
+          view(),
+          (node) => node.type === 'select' && node.props['aria-label'] === '可灵接口端点',
+        ),
+        'onChange',
+        { target: { value: '/kling/v1/images/omni-image' } },
+      );
+      fire(
+        element(
+          view(),
+          (node) => node.type === 'input' && node.props['aria-label'] === '最大参考图张数',
+        ),
+        'onChange',
+        { target: { value: '4' } },
+      );
+      fire(button(view(), 'JSON'), 'onClick');
+      expect(JSON.parse(String(jsonField(view()).props.value))).toMatchObject({
+        submitPath: '/kling/v1/images/omni-image',
+        queryPathTemplate: '/kling/v1/images/omni-image/{task_id}',
+        paramSpec: { maxReferenceImages: 4 },
+        requestDefaults: { referenceFormat: 'image_list' },
+      });
+
+      // Unknown custom Kling path does not guess referenceFormat
+      fire(button(view(), '表单'), 'onClick');
+      fire(
+        element(
+          view(),
+          (node) => node.type === 'input' && node.props['aria-label'] === '最大参考图张数',
+        ),
+        'onChange',
+        { target: { value: '0' } },
+      );
+      fire(
+        element(view(), (node) => node.type === 'input' && node.props['aria-label'] === '提交路径'),
+        'onChange',
+        { target: { value: '/kling/v2/custom-images' } },
+      );
+      fire(
+        element(
+          view(),
+          (node) => node.type === 'input' && node.props['aria-label'] === '最大参考图张数',
+        ),
+        'onChange',
+        { target: { value: '2' } },
+      );
+      fire(button(view(), 'JSON'), 'onClick');
+      const customKling = JSON.parse(String(jsonField(view()).props.value)) as {
+        requestDefaults: Record<string, unknown>;
+      };
+      expect(customKling.requestDefaults.referenceFormat).toBeUndefined();
+
+      // Switch to vidu-images: hides maxN input and locks maxN=1, allowExplicitN=false
+      fire(button(view(), '表单'), 'onClick');
+      fire(driverSelect(), 'onChange', { target: { value: 'vidu-images' } });
+      expect(renderToStaticMarkup(view())).not.toContain('最大输出张数');
+      fire(button(view(), 'JSON'), 'onClick');
+      expect(JSON.parse(String(jsonField(view()).props.value))).toMatchObject({
+        vendor: 'vidu',
+        submitPath: '/vidu/ent/v2/reference2image',
+        queryPathTemplate: '/vidu/ent/v2/tasks/{task_id}/creations',
+        paramSpec: { requiresAsync: true, maxN: 1, allowExplicitN: false },
+      });
     },
   );
 });

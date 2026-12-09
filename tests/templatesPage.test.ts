@@ -222,7 +222,7 @@ describe('route templates page', () => {
       allowedSizes: ['2K', '3K'],
     },
   ])(
-    'preserves the declaration on open and saves edited count and sizes for $driver',
+    'preserves the declaration on open and applies deterministic protocol rules for $driver',
     async (route) => {
       const source = databaseTemplate('image.generate');
       const { driver, vendor, submitPath, queryPathTemplate, maxN, allowExplicitN, allowedSizes } =
@@ -258,35 +258,33 @@ describe('route templates page', () => {
             ? { operations: ['generate'], maxQueries: 120, maxAgeSeconds: 600 }
             : null,
         },
-        requestDefaults: { defaultSize: '2K' },
+        requestDefaults: {
+          defaultSize: '2K',
+          sequentialImageGeneration: 'disabled',
+          stream: false,
+        },
         outputSpec: { fixedOutputFormat: null },
       };
       const ui = await mountTemplates([{ ...source, driver, vendor, routeTemplate }]);
       expect(renderToStaticMarkup(ui.view())).toContain(`≤${maxN} 张`);
 
       fire(button(ui.view(), '编辑'), 'onClick');
-      const maxNInput = () =>
-        element(
-          ui.modal(),
-          (node) => node.type === 'input' && node.props['aria-label'] === '最大输出张数',
-        );
       const readDraft = () => {
         fire(button(ui.modal(), 'JSON'), 'onClick');
         return String(element(ui.modal(), (node) => node.type === 'textarea').props.value);
       };
-      expect(maxNInput().props).toMatchObject({ value: maxN, min: 1, max: 16 });
-      expect(maxNInput().props.disabled).not.toBe(true);
       expect(readDraft()).toBe(JSON.stringify(routeTemplate, null, 2));
       fire(button(ui.modal(), '表单'), 'onClick');
-      if (!allowExplicitN) {
-        fire(maxNInput(), 'onChange', { target: { value: '1' } });
-        expect(JSON.parse(readDraft())).toMatchObject({
-          paramSpec: { maxN: 1, allowExplicitN: false },
-        });
-        fire(button(ui.modal(), '表单'), 'onClick');
-      }
-      fire(maxNInput(), 'onChange', { target: { value: '2' } });
-      if (allowExplicitN) {
+
+      if (driver === 'vidu-images') {
+        expect(renderToStaticMarkup(ui.modal())).not.toContain('最大输出张数');
+      } else {
+        const maxNInput = element(
+          ui.modal(),
+          (node) => node.type === 'input' && node.props['aria-label'] === '最大输出张数',
+        );
+        expect(maxNInput.props).toMatchObject({ value: maxN, min: 1, max: 16 });
+        fire(maxNInput, 'onChange', { target: { value: '2' } });
         fire(button(ui.modal(), '2K'), 'onClick');
         expect(
           element(ui.modal(), (node) => node.props['aria-label'] === '默认尺寸').props.value,
@@ -303,18 +301,28 @@ describe('route templates page', () => {
           requestDefaults: Record<string, unknown>;
         };
       };
-      expect(payload.routeTemplate.paramSpec).toMatchObject({
-        allowExplicitN: true,
-        maxN: 2,
-        allowedSizes: allowExplicitN ? ['3K'] : allowedSizes,
-      });
-      expect(payload.routeTemplate.requestDefaults).toEqual(
-        allowExplicitN ? {} : { defaultSize: '2K' },
-      );
+      if (driver === 'vidu-images') {
+        expect(payload.routeTemplate.paramSpec).toMatchObject({
+          maxN: 1,
+          allowExplicitN: false,
+          allowedSizes,
+          allowedAspectRatios: ['16:9'],
+        });
+        expect(payload.routeTemplate.requestDefaults).toEqual({ defaultSize: '2K' });
+      } else {
+        expect(payload.routeTemplate.paramSpec).toMatchObject({
+          allowExplicitN: true,
+          maxN: 2,
+          allowedSizes: ['3K'],
+          allowedAspectRatios: [],
+          allowWatermarkOverride: true,
+        });
+        expect(payload.routeTemplate.requestDefaults).toEqual({ watermark: false });
+      }
     },
   );
 
-  it('renders image spec pills, hides duplicate uiHints for matrix templates, and keeps matrix bounds synced', async () => {
+  it('renders matrix toggle chips with in-session pixel memory, folds raw pixel table, and strips obsolete OpenAI defaults', async () => {
     const matrixTemplate: RouteTemplateItem = {
       ...databaseTemplate('image.generate'),
       id: 'id-openai-matrix',
@@ -377,15 +385,55 @@ describe('route templates page', () => {
     expect(modalHtml).toContain('分辨率档位 × 画幅比例像素矩阵');
     expect(modalHtml).not.toMatch(/推荐(?:尺寸|比例|输出格式)（逗号分隔）/);
     expect(modalHtml).not.toContain('额外放行 auto 尺寸');
+    const pixelDetails = element(
+      ui.modal(),
+      (node) =>
+        node.type === 'details' &&
+        textContent(node.props.children).includes('像素明细与自定义档位'),
+    );
+    expect(pixelDetails.props.open).toBe(false);
+
+    // Quick chip toggle off & back on restores remembered WxH pixels in-session
+    fire(
+      element(
+        ui.modal(),
+        (node) => node.type === 'button' && node.props['aria-label'] === '切换档位 2K',
+      ),
+      'onClick',
+    );
+    expect(
+      element(
+        ui.modal(),
+        (node) => node.type === 'button' && node.props['aria-label'] === '切换档位 2K',
+      ).props['aria-pressed'],
+    ).toBe(false);
+    fire(
+      element(
+        ui.modal(),
+        (node) => node.type === 'button' && node.props['aria-label'] === '切换档位 2K',
+      ),
+      'onClick',
+    );
+    expect(
+      element(
+        ui.modal(),
+        (node) => node.type === 'input' && node.props['aria-label'] === '像素 2K 16:9',
+      ).props.value,
+    ).toBe('2752x1536');
+
     ui.submit();
     await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('已更新快捷配置模板'));
     expect(ui.writes()[0]!.body).toMatchObject({
       routeTemplate: {
         paramSpec: { allowedSizes: ['1K', '2K'], allowedAspectRatios: ['1:1', '16:9'] },
-        requestDefaults: { defaultSize: '2K' },
+        requestDefaults: {},
       },
       uiHints: matrixTemplate.uiHints,
     });
+    expect(
+      (ui.writes()[0]!.body as { routeTemplate: { requestDefaults: Record<string, unknown> } })
+        .routeTemplate.requestDefaults.responseFormat,
+    ).toBeUndefined();
 
     fire(button(ui.view(), '编辑'), 'onClick');
     // Removing the defaultSize tier ('2K') must auto-sync allowedSizes and clear stale defaultSize
@@ -396,7 +444,7 @@ describe('route templates page', () => {
       ),
       'onClick',
     );
-    // Add a new tier '4K' and fill 16:9 pixel
+    // Add a new tier '4K' and fill 16:9 pixel (auto-opens pixel details)
     fire(
       element(
         ui.modal(),
@@ -406,6 +454,14 @@ describe('route templates page', () => {
       { target: { value: '4K' } },
     );
     fire(button(ui.modal(), '档位'), 'onClick');
+    expect(
+      element(
+        ui.modal(),
+        (node) =>
+          node.type === 'details' &&
+          textContent(node.props.children).includes('像素明细与自定义档位'),
+      ).props.open,
+    ).toBe(true);
     fire(
       element(
         ui.modal(),
