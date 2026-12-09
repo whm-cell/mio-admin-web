@@ -76,6 +76,32 @@ function shouldIgnoreFileName(name: string, config: HarnessConfig): boolean {
   return false;
 }
 
+function isLinkedWorktreePointer(root: string, content: string): boolean {
+  const prefix = 'gitdir: ';
+  if (!content.startsWith(prefix)) return false;
+  const pointer = content.slice(prefix.length).replace(/\r?\n$/, '');
+  if (!pointer || /[\r\n]/.test(pointer)) return false;
+
+  try {
+    const gitDir = fs.realpathSync(path.resolve(root, pointer));
+    const metadataPath = (name: 'commondir' | 'gitdir') => {
+      const value = fs.readFileSync(path.join(gitDir, name), 'utf8').replace(/\r?\n$/, '');
+      return fs.realpathSync(path.resolve(gitDir, value));
+    };
+    const commonDir = metadataPath('commondir');
+    // Git registers each linked worktree under its common directory with a reciprocal pointer.
+    return (
+      path.dirname(gitDir) === fs.realpathSync(path.join(commonDir, 'worktrees')) &&
+      metadataPath('gitdir') === fs.realpathSync(path.join(root, '.git')) &&
+      fs.statSync(path.join(gitDir, 'HEAD')).isFile() &&
+      fs.statSync(path.join(commonDir, 'HEAD')).isFile() &&
+      fs.statSync(path.join(commonDir, 'objects')).isDirectory()
+    );
+  } catch {
+    return false;
+  }
+}
+
 function walkFiles(projectRoot: string, config: HarnessConfig): string[] {
   const ignoredDirs = new Set(config.ignoredDirectories);
   const results: string[] = [];
@@ -821,6 +847,8 @@ export function runGuardrails(projectRoot: string): GuardrailResult {
   for (const relPath of allFiles) {
     const absPath = path.join(root, relPath);
     const basename = path.posix.basename(relPath);
+    const content = fs.readFileSync(absPath, 'utf8');
+    if (relPath === '.git' && isLinkedWorktreePointer(root, content)) continue;
 
     if (relPath.startsWith('src/') && forbiddenSrcBasenames.has(basename)) {
       errors.push(
@@ -830,7 +858,6 @@ export function runGuardrails(projectRoot: string): GuardrailResult {
       errors.push(`[UNKNOWN_FILE] ${relPath}: file is not declared in harness.config.json`);
     }
 
-    const content = fs.readFileSync(absPath, 'utf8');
     checkHygiene(relPath, content, errors);
 
     if (!relPath.endsWith('.ts') && !relPath.endsWith('.tsx')) {
