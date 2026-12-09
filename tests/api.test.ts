@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiClientError, adminApi } from '../src/api';
 import { parseSubjectImageConcurrency } from '../src/components/DramaSettingsCard';
 import type {
+  AdminDynamicSceneView,
   AdminPlatformDefaultItem,
   DramaSettings,
   DramaSettingsUpdate,
@@ -678,25 +679,31 @@ describe('adminApi', () => {
   });
 
   it('calls dynamic-models, OneLink ignore/unignore, and originSource filter endpoints cleanly', async () => {
-    const sceneItem = {
-      sceneKey: 'image.smart_upscale',
-      label: '智能超清',
-      domain: 'image' as const,
-      requiredOperation: 'image.generate' as const,
-      consumerStatus: 'pending_consumer' as const,
-      description: '智能超清',
+    const sceneItem: AdminDynamicSceneView = {
+      sceneKey: 'image.inpaint',
+      label: '局部涂抹重绘',
+      domain: 'image',
+      requiredOperation: 'image.generate',
+      consumerStatus: 'active',
+      description: '带 PNG 遮罩的局部重绘专用模型与降级链',
       enabled: true,
       revision: 1,
-      primaryModelId: 'internal-upscale',
-      fallbackModelIds: ['seedream-5'],
+      primaryModelId: 'internal-edit',
+      fallbackModelIds: ['masked-edit-fallback'],
+      eligibleModelIds: ['internal-edit', 'masked-edit-fallback'],
       modelStates: [],
       updatedBy: 'admin',
       updatedAt: '2026-12-07T00:00:00.000Z',
     };
+    const updated = {
+      ...sceneItem,
+      revision: 2,
+      eligibleModelIds: ['internal-edit', 'masked-edit-fallback', 'masked-edit-new'],
+    };
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse({ items: [sceneItem] }))
-      .mockResolvedValueOnce(jsonResponse({ item: { ...sceneItem, revision: 2 } }))
+      .mockResolvedValueOnce(jsonResponse({ item: updated }))
       .mockResolvedValueOnce(jsonResponse({ ignored: 2 }))
       .mockResolvedValueOnce(jsonResponse({ removed: 1 }))
       .mockResolvedValueOnce(jsonResponse({ summary: {}, items: [], platformDefaults: [] }))
@@ -708,23 +715,23 @@ describe('adminApi', () => {
       );
     vi.stubGlobal('fetch', fetchMock);
 
-    expect((await adminApi.listDynamicModels()).items).toHaveLength(1);
+    expect((await adminApi.listDynamicModels()).items).toEqual([sceneItem]);
     expect(
       (
-        await adminApi.updateDynamicModel('image.smart_upscale', {
+        await adminApi.updateDynamicModel('image.inpaint', {
           expectedRevision: 1,
           enabled: true,
-          primaryModelId: 'internal-upscale',
-          fallbackModelIds: ['seedream-5'],
+          primaryModelId: sceneItem.primaryModelId,
+          fallbackModelIds: sceneItem.fallbackModelIds,
         })
-      ).item.revision,
-    ).toBe(2);
+      ).item,
+    ).toEqual(updated);
     expect(await adminApi.ignoreOneLinkCandidates(['a', 'b'])).toEqual({ ignored: 2 });
     expect(await adminApi.unignoreOneLinkCandidates(['a'])).toEqual({ removed: 1 });
     await adminApi.listModels({ originSource: 'admin-manual' });
 
     expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/v1/admin/dynamic-models');
-    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/v1/admin/dynamic-models/image.smart_upscale');
+    expect(fetchMock.mock.calls[1]?.[0]).toBe('/api/v1/admin/dynamic-models/image.inpaint');
     expect(fetchMock.mock.calls[1]?.[1]?.method).toBe('PUT');
     expect(fetchMock.mock.calls[2]?.[0]).toBe('/api/v1/admin/onelink/ignored');
     expect(fetchMock.mock.calls[2]?.[1]?.method).toBe('POST');

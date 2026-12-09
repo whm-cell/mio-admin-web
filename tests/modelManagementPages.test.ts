@@ -112,6 +112,7 @@ const smartUpscaleScene: AdminDynamicSceneView = {
   revision: 0,
   primaryModelId: null,
   fallbackModelIds: [],
+  eligibleModelIds: [onelinkModel.rawModelId, hiddenManualModel.rawModelId],
   modelStates: [],
   updatedBy: null,
   updatedAt: null,
@@ -622,6 +623,102 @@ describe('Model Management redesigned pages', () => {
       enabled: true,
       primaryModelId: 'internal-upscale-pro',
       fallbackModelIds: ['doubao-seedream-5-0-260128'],
+    });
+  });
+
+  it('uses server eligibility for inpaint options and bound models even when catalog route flags disagree', async () => {
+    const primary = makeModel({
+      ...hiddenManualModel,
+      rawModelId: 'inpaint-primary',
+      imageRouteMeta: null,
+    });
+    const fallback = makeModel({ rawModelId: 'inpaint-fallback', imageRouteMeta: null });
+    const formerFallback = makeModel({ rawModelId: 'former-fallback' });
+    const scene: AdminDynamicSceneView = {
+      ...smartUpscaleScene,
+      sceneKey: 'image.inpaint',
+      label: '局部涂抹重绘',
+      consumerStatus: 'active',
+      primaryModelId: primary.rawModelId,
+      fallbackModelIds: [formerFallback.rawModelId],
+      eligibleModelIds: [fallback.rawModelId, primary.rawModelId],
+      modelStates: [
+        {
+          rawModelId: formerFallback.rawModelId,
+          displayLabel: null,
+          originSource: formerFallback.originSource,
+          userVisible: true,
+          inLatestProbe: true,
+          status: 'unavailable',
+          reason: 'SCENE_MODEL_CAPABILITY_MISMATCH',
+        },
+      ],
+    };
+    let savedPayload: unknown;
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
+      const path = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && path.endsWith('/dynamic-models')) return json({ items: [scene] });
+      if (method === 'GET' && path.endsWith('/models'))
+        return json({
+          items: [primary, fallback, formerFallback, onelinkModel],
+          platformDefaults: [],
+        });
+      if (method === 'PUT' && path.endsWith('/dynamic-models/image.inpaint')) {
+        savedPayload = JSON.parse(String(init?.body));
+        return json({
+          item: {
+            ...scene,
+            revision: 1,
+            fallbackModelIds: [fallback.rawModelId],
+            eligibleModelIds: [fallback.rawModelId, onelinkModel.rawModelId, primary.rawModelId],
+            modelStates: [],
+          },
+        });
+      }
+      throw new Error(`Unexpected ${method} ${path}`);
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const frame = new HookFrame();
+    const view = () => frame.render(() => DynamicModelsPage({}));
+    const select = (label: string) =>
+      element(view(), (node) => node.type === 'select' && node.props['aria-label'] === label);
+    view();
+    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain('局部涂抹重绘'));
+
+    const initialOptions = renderToStaticMarkup(select('局部涂抹重绘 主模型'));
+    expect(initialOptions).toContain(`value="${primary.rawModelId}"`);
+    expect(initialOptions).toContain(`value="${fallback.rawModelId}"`);
+    expect(initialOptions).not.toContain(`value="${onelinkModel.rawModelId}"`);
+    expect(initialOptions).not.toContain(`value="${formerFallback.rawModelId}"`);
+    const mismatch = '模型路由不支持该场景所需能力';
+    const initialHtml = renderToStaticMarkup(view());
+    expect(initialHtml).toContain(mismatch);
+    expect(initialHtml).not.toContain('当前不可用');
+
+    fire(
+      element(view(), (node) => node.props['aria-label'] === '移除降级模型 former-fallback'),
+      'onClick',
+    );
+    const fallbackSelect = select('局部涂抹重绘 添加降级模型');
+    const fallbackOptions = renderToStaticMarkup(fallbackSelect);
+    expect(fallbackOptions).toContain(`value="${fallback.rawModelId}"`);
+    expect(fallbackOptions).not.toContain(`value="${formerFallback.rawModelId}"`);
+    expect(fallbackOptions).not.toContain(`value="${onelinkModel.rawModelId}"`);
+    fire(fallbackSelect, 'onChange', { target: { value: fallback.rawModelId } });
+    fire(button(view(), '保存场景配置'), 'onClick');
+    await vi.waitFor(() => {
+      expect(renderToStaticMarkup(select('局部涂抹重绘 主模型'))).toContain(
+        `value="${onelinkModel.rawModelId}"`,
+      );
+      expect(renderToStaticMarkup(view())).toContain('已保存');
+    });
+    expect(savedPayload).toEqual({
+      expectedRevision: 0,
+      enabled: false,
+      primaryModelId: primary.rawModelId,
+      fallbackModelIds: [fallback.rawModelId],
     });
   });
 

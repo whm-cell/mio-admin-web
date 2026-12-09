@@ -7,7 +7,6 @@ import type {
   AdminModelItem,
   AdminPlatformDefaultItem,
   PlatformDefaultUsage,
-  ProviderOperation,
 } from '../types';
 import { catalogErrorMessage } from './CreateModelModal';
 import { PlatformDefaultsCard } from './PlatformDefaultsCard';
@@ -21,6 +20,7 @@ const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
   ADAPTER_PENDING: '路由未就绪',
   MODEL_CONTEXT_WINDOW_REQUIRED: '缺少上下文窗口配置',
   MODEL_MAX_OUTPUT_TOKENS_REQUIRED: '缺少最大输出配置',
+  SCENE_MODEL_CAPABILITY_MISMATCH: '模型路由不支持该场景所需能力',
 };
 
 function readableUnavailableReason(reason: string | undefined): string {
@@ -42,20 +42,6 @@ function originShortLabel(origin: AdminModelItem['originSource'] | null): string
   if (origin === 'admin-manual') return '手动';
   if (origin === 'onelink-import' || origin === 'route-import') return 'OneLink';
   return '未知';
-}
-
-function isSceneOperationCandidate(item: AdminModelItem, operation: ProviderOperation): boolean {
-  if (operation === 'chat') {
-    return item.chatRouteMeta?.enabled === true;
-  }
-  if (operation === 'image.generate') {
-    return item.imageRouteMeta?.enabled === true && item.imageRouteMeta.runtimeAvailable !== false;
-  }
-  if (operation === 'video.generate') {
-    return item.videoRouteMeta?.enabled === true && item.videoRouteMeta.runtimeAvailable !== false;
-  }
-  const audio = item.audioRoutes.find((route) => route.operation === operation);
-  return audio?.enabled === true && audio.runtimeAvailable !== false;
 }
 
 function formatCandidateOption(item: AdminModelItem): string {
@@ -122,16 +108,15 @@ function SceneBindingCard({
     setConflict(false);
   }, [scene]);
 
-  const candidates = allModels.filter((item) =>
-    isSceneOperationCandidate(item, scene.requiredOperation),
-  );
+  const eligibleIds = new Set(scene.eligibleModelIds);
+  const candidates = allModels.filter((item) => eligibleIds.has(item.rawModelId));
   const modelMap = new Map(allModels.map((item) => [item.rawModelId, item]));
   const stateMap = new Map<string, AdminDynamicSceneModelState>(
     scene.modelStates.map((st) => [st.rawModelId, st]),
   );
 
   const primaryOptions =
-    draft.primaryModelId && !candidates.some((c) => c.rawModelId === draft.primaryModelId)
+    draft.primaryModelId && !eligibleIds.has(draft.primaryModelId)
       ? [
           ...(modelMap.get(draft.primaryModelId) ? [modelMap.get(draft.primaryModelId)!] : []),
           ...candidates,
@@ -152,11 +137,10 @@ function SceneBindingCard({
     const savedState = stateMap.get(rawModelId);
     const origin = model?.originSource ?? savedState?.originSource ?? null;
     const inLatestProbe = model ? model.inLatestProbe : (savedState?.inLatestProbe ?? false);
-    const ready = model
-      ? isSceneOperationCandidate(model, scene.requiredOperation)
-      : savedState?.status === 'ready';
     return {
-      unavailable: ready ? undefined : readableUnavailableReason(savedState?.reason),
+      unavailable: eligibleIds.has(rawModelId)
+        ? undefined
+        : readableUnavailableReason(savedState?.reason),
       upstreamMissing:
         origin !== 'admin-manual' && Boolean(model?.inBenchmarkCatalog) && !inLatestProbe,
     };

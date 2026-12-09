@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -19,6 +20,35 @@ function createFixture(files: Record<string, string>): string {
   return dir;
 }
 
+function createLinkedWorktreeFixture() {
+  const parent = createFixture({});
+  const repo = path.join(parent, 'repo');
+  const worktree = path.join(parent, 'linked');
+  execFileSync('git', ['init', '--quiet', repo]);
+  execFileSync('git', [
+    '-C',
+    repo,
+    '-c',
+    'user.name=Mio Fixture',
+    '-c',
+    'user.email=fixture@example.invalid',
+    '-c',
+    'commit.gpgSign=false',
+    '-c',
+    `core.hooksPath=${path.join(parent, 'hooks')}`,
+    'commit',
+    '--quiet',
+    '--allow-empty',
+    '-m',
+    'fixture',
+  ]);
+  execFileSync('git', ['-C', repo, 'worktree', 'add', '--quiet', '--detach', worktree]);
+  const gitDir = execFileSync('git', ['-C', worktree, 'rev-parse', '--absolute-git-dir'], {
+    encoding: 'utf8',
+  }).trimEnd();
+  return { worktree, gitDir, pointer: path.join(worktree, '.git') };
+}
+
 afterEach(() => {
   while (createdTempDirs.length > 0) {
     const dir = createdTempDirs.pop();
@@ -37,6 +67,44 @@ describe('AST guardrails (scripts/guard.ts)', () => {
     expect(result.warnings.some((w) => w.includes('DynamicModelsPage.tsx: file has'))).toBe(false);
     expect(result.warnings.some((w) => w.includes('OneLinkModelsPage.tsx: file has'))).toBe(false);
     expect(result.warnings.some((w) => w.includes('ManualModelsPage.tsx: file has'))).toBe(false);
+  });
+
+  it('recognizes a registered root worktree pointer with absolute and relative paths', () => {
+    const { worktree, gitDir, pointer } = createLinkedWorktreeFixture();
+    expect(runGuardrails(worktree).errors).toEqual([]);
+
+    fs.writeFileSync(pointer, `gitdir: ${path.relative(worktree, gitDir)}\n`);
+    fs.writeFileSync(path.join(gitDir, 'gitdir'), `${path.relative(gitDir, pointer)}\n`);
+    expect(runGuardrails(worktree).errors).toEqual([]);
+  });
+
+  it('keeps a copied worktree pointer with a different backlink under inspection', () => {
+    const { pointer } = createLinkedWorktreeFixture();
+    const dir = createFixture({ '.git': fs.readFileSync(pointer, 'utf8') });
+    const result = runGuardrails(dir);
+    expect(result.ok).toBe(false);
+    expect(result.errors).toContain(
+      '[UNKNOWN_FILE] .git: file is not declared in harness.config.json',
+    );
+  });
+
+  it('reports an invalid root .git file through the normal file and hygiene checks', () => {
+    const personal = ['', 'Volumes', 'missing-worktree', 'repo'].join('/');
+    const dir = createFixture({ '.git': `gitdir: ${personal}\n` });
+    expect(runGuardrails(dir).errors).toEqual([
+      '[UNKNOWN_FILE] .git: file is not declared in harness.config.json',
+      '[PERSONAL_PATH] .git:1: personal host path prefix is prohibited',
+    ]);
+  });
+
+  it('checks a nested .git file even if it contains the valid root pointer', () => {
+    const { worktree, pointer } = createLinkedWorktreeFixture();
+    const nested = path.join(worktree, 'src', 'components', '.git');
+    fs.mkdirSync(path.dirname(nested), { recursive: true });
+    fs.copyFileSync(pointer, nested);
+    expect(runGuardrails(worktree).errors).toContain(
+      '[UNKNOWN_FILE] src/components/.git: file is not declared in harness.config.json',
+    );
   });
 
   it('blocks fetch calls outside src/api.ts while allowing type references and shadowed identifiers', () => {
