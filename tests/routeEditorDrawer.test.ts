@@ -1123,6 +1123,115 @@ describe('model route drawer', () => {
     });
   });
 
+  it('publishes a native Kling expand route and restores generation settings on endpoint change', async () => {
+    const standard = '/kling/v1/images/generations';
+    const omni = '/kling/v1/images/omni-image';
+    const expand = '/kling/v1/images/editing/expand';
+    const limits = { maxQueries: 47, maxAgeSeconds: 760 };
+    const imageRoute = {
+      ...declaration('image.generate'),
+      operation: 'image.generate' as const,
+      providerType: 'onelink',
+      classification: 'image',
+      driver: 'kling-images',
+      vendor: 'kling',
+      submitPath: omni,
+      queryPathTemplate: omni + '/{task_id}',
+      paramSpec: {
+        supportedOperations: ['generate'],
+        requiresAsync: true,
+        maxN: 2,
+        allowExplicitN: true,
+        allowedSizes: ['1K'],
+        allowedAspectRatios: ['1:1'],
+        allowCustomDimensions: false,
+        maxReferenceImages: 4,
+        allowGenerateReferences: true,
+        allowMaskPng: false,
+        allowOutpaintGeometry: false,
+        allowedQualities: [],
+        allowedBackgrounds: [],
+        allowedModerations: [],
+        allowedOutputFormats: [],
+        allowWatermarkOverride: false,
+        async: { operations: ['generate'], ...limits },
+      },
+      requestDefaults: { defaultSize: '1K', referenceFormat: 'image_list' },
+      outputSpec: { fixedOutputFormat: null },
+    };
+    const ui = drawer({ ...model, imageRoute }, []);
+    selectOperation(ui.view(), 'image.generate');
+    const control = (label: string) =>
+      element(ui.view(), (node) => node.props['aria-label'] === label);
+    const choose = (value: string) =>
+      fire(control('可灵接口端点'), 'onChange', { target: { value } });
+    const draft = () => {
+      fire(button(ui.view(), 'JSON'), 'onClick');
+      const value: unknown = JSON.parse(String(jsonField(ui.view()).props.value));
+      fire(button(ui.view(), '表单'), 'onClick');
+      return value;
+    };
+    const expandOption = element(
+      ui.view(),
+      (node) => node.type === 'option' && node.props.value === expand,
+    );
+    expect(textContent(expandOption.props.children)).toBe(
+      '原生扩图 (/kling/v1/images/editing/expand)',
+    );
+    choose(expand);
+    expect(control('最大参考图张数').props).toMatchObject({
+      value: 1,
+      min: 1,
+      max: 1,
+      readOnly: true,
+    });
+    const expanded = {
+      ...imageRoute,
+      submitPath: expand,
+      queryPathTemplate: expand + '/{task_id}',
+      paramSpec: {
+        ...imageRoute.paramSpec,
+        supportedOperations: ['outpaint'],
+        maxReferenceImages: 1,
+        allowGenerateReferences: false,
+        allowOutpaintGeometry: true,
+        async: { operations: ['outpaint'], ...limits },
+      },
+      requestDefaults: { defaultSize: '1K', referenceFormat: 'image' },
+    };
+    expect(draft()).toEqual(expanded);
+
+    choose(standard);
+    expect(control('最大参考图张数').props).toMatchObject({ min: 0, max: 1, readOnly: false });
+    expect(draft()).toMatchObject({
+      submitPath: standard,
+      queryPathTemplate: standard + '/{task_id}',
+      paramSpec: {
+        supportedOperations: ['generate'],
+        allowGenerateReferences: true,
+        allowOutpaintGeometry: false,
+        async: { operations: ['generate'], ...limits },
+      },
+      requestDefaults: { referenceFormat: 'image' },
+    });
+    fire(control('最大参考图张数'), 'onChange', { target: { value: '0' } });
+    choose(expand);
+    expect(draft()).toEqual(expanded);
+
+    choose(omni);
+    expect(control('最大参考图张数').props).toMatchObject({ min: 0, max: 16, readOnly: false });
+    fire(control('最大参考图张数'), 'onChange', { target: { value: '4' } });
+    expect(draft()).toEqual(imageRoute);
+    choose(expand);
+
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    fire(button(ui.view(), '确认发布并写入版本历史'), 'onClick');
+    await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledOnce());
+    expect(ui.requests()).toEqual([
+      { path: '/api/v1/admin/routes', method: 'POST', body: { route: expanded } },
+    ]);
+  });
+
   it.each([
     { referenceCount: 0, edit: true },
     { referenceCount: 16, edit: true },

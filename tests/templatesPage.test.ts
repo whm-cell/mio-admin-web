@@ -322,6 +322,81 @@ describe('route templates page', () => {
     },
   );
 
+  it('saves an edited native Kling expand template with its fixed operation and exact paths', async () => {
+    const base = databaseTemplate('image.generate');
+    const submitPath = '/kling/v1/images/editing/expand';
+    const routeTemplate = {
+      operation: base.operation,
+      providerType: 'onelink',
+      classification: 'image',
+      vendor: 'kling',
+      driver: 'kling-images',
+      enabled: true,
+      sourceKind: 'protocol-reference',
+      source: 'fixture',
+      sourceVersion: '2026-12',
+      submitPath,
+      queryPathTemplate: submitPath + '/{task_id}',
+      paramSpec: {
+        supportedOperations: ['outpaint'],
+        requiresAsync: true,
+        maxN: 1,
+        allowExplicitN: true,
+        allowedSizes: null,
+        allowCustomDimensions: false,
+        maxReferenceImages: 1,
+        allowGenerateReferences: false,
+        allowMaskPng: false,
+        allowOutpaintGeometry: true,
+        allowedQualities: [],
+        allowedBackgrounds: [],
+        allowedModerations: [],
+        allowedOutputFormats: [],
+        allowedAspectRatios: [],
+        allowWatermarkOverride: false,
+        async: { operations: ['outpaint'], maxQueries: 120, maxAgeSeconds: 600 },
+      },
+      requestDefaults: { referenceFormat: 'image' },
+      outputSpec: { fixedOutputFormat: null },
+    };
+    const source = {
+      ...base,
+      templateKey: 'kling-expand',
+      label: '可灵 Kling 原生扩图异步模板',
+      vendor: routeTemplate.vendor,
+      driver: routeTemplate.driver,
+      routeTemplate,
+    };
+    const ui = await mountTemplates([source]);
+    fire(button(ui.view(), '编辑'), 'onClick');
+    const queries = element(ui.modal(), (node) => node.props.id === 'route-image-max-queries');
+    expect(queries.props).toMatchObject({ value: 120, min: 1, max: 200 });
+    fire(queries, 'onChange', { target: { value: '200' } });
+    ui.submit();
+    await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('已更新快捷配置模板'));
+    expect(ui.writes()).toEqual([
+      {
+        path: '/api/v1/admin/templates',
+        method: 'PUT',
+        body: {
+          id: source.id,
+          templateKey: source.templateKey,
+          label: source.label,
+          description: source.description,
+          sortOrder: source.sortOrder,
+          routeTemplate: {
+            ...routeTemplate,
+            paramSpec: {
+              ...routeTemplate.paramSpec,
+              async: { operations: ['outpaint'], maxQueries: 200, maxAgeSeconds: 600 },
+            },
+          },
+          uiHints: source.uiHints,
+        },
+      },
+    ]);
+  });
+
   it('renders matrix toggle chips with in-session pixel memory, folds raw pixel table, and strips obsolete OpenAI defaults', async () => {
     const matrixTemplate: RouteTemplateItem = {
       ...databaseTemplate('image.generate'),
