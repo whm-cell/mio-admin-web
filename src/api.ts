@@ -95,7 +95,7 @@ export const CODE_LABELS: Record<string, string> = {
   MODEL_MAX_OUTPUT_TOKENS_REQUIRED:
     '对话模型必须先配置最大输出 Token (maxOutputTokens)，才能设为平台默认',
   MODEL_HIDDEN: '模型已隐藏，请先开启白名单可见后再设为平台默认',
-  MODEL_USAGE_UNSUPPORTED: '请选择分类为「音乐」的目录模型',
+  MODEL_USAGE_UNSUPPORTED: '该模型不支持设为当前用途的默认模型',
   MODEL_ROUTE_DISABLED: '该用途路由已停用，请先启用路由后再设为平台默认',
   ADAPTER_PENDING: '该用途路由尚未就绪，暂不能设为平台默认',
   TEMPLATE_KEY_TAKEN: '模板唯一标识 (templateKey) 已存在',

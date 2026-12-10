@@ -17,6 +17,7 @@ const MAX_FALLBACKS = 5;
 const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
   MODEL_NOT_FOUND: '模型已删除',
   MODEL_ROUTE_DISABLED: '路由已停用',
+  MODEL_USAGE_UNSUPPORTED: '不支持当前用途',
   ADAPTER_PENDING: '路由未就绪',
   MODEL_CONTEXT_WINDOW_REQUIRED: '缺少上下文窗口配置',
   MODEL_MAX_OUTPUT_TOKENS_REQUIRED: '缺少最大输出配置',

@@ -339,8 +339,9 @@ describe('adminApi', () => {
     ],
     ['chat', 'MODEL_HIDDEN', '模型已隐藏，请先开启白名单可见后再设为平台默认'],
     ['chat', 'MODEL_ROUTE_DISABLED', '该用途路由已停用，请先启用路由后再设为平台默认'],
+    ['image', 'MODEL_USAGE_UNSUPPORTED', '该模型不支持设为当前用途的默认模型'],
     ['voice', 'ADAPTER_PENDING', '该用途路由尚未就绪，暂不能设为平台默认'],
-    ['music', 'MODEL_USAGE_UNSUPPORTED', '请选择分类为「音乐」的目录模型'],
+    ['music', 'MODEL_USAGE_UNSUPPORTED', '该模型不支持设为当前用途的默认模型'],
   ] as const)(
     'shows the localized message for a %s platform default with %s',
     async (usage, code, message) => {
