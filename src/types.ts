@@ -491,6 +491,18 @@ export interface UpdateGlobalSettingsInput {
   auth: GlobalAuthSettings;
 }
 
+export interface CustomProviderPolicy {
+  readonly enabled: boolean;
+  readonly revision: number;
+  readonly updatedBy: string | null;
+  readonly updatedAt: string | null;
+}
+
+export interface CustomProviderPolicyUpdate {
+  readonly expectedRevision: number;
+  readonly enabled: boolean;
+}
+
 export interface DramaSettings {
   readonly revision: number;
   readonly subjectImageConcurrency: number;

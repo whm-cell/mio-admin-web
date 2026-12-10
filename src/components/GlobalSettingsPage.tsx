@@ -19,6 +19,7 @@ import type {
   GlobalSettingsResponse,
   GlobalSettingsRuntimeInfo,
 } from '../types';
+import { CustomProviderPolicyCard } from './CustomProviderPolicyCard';
 import { DramaSettingsCard } from './DramaSettingsCard';
 import { OneLinkSsoSettingsCard } from './OneLinkSsoSettingsCard';
 
@@ -671,6 +672,7 @@ export function GlobalSettingsPage() {
       )}
 
       <OneLinkSsoSettingsCard />
+      <CustomProviderPolicyCard />
       <DramaSettingsCard />
     </div>
   );

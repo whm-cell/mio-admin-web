@@ -18,6 +18,8 @@ import type {
   ComputeWorkerExecutionState,
   ComputeWorkerView,
   ComputeWorkersListResponse,
+  CustomProviderPolicy,
+  CustomProviderPolicyUpdate,
   DiscoveryCandidateItem,
   DiscoveryResult,
   DramaSettings,
@@ -406,6 +408,15 @@ export const adminApi = {
 
   updateGlobalSettings: (payload: UpdateGlobalSettingsInput) =>
     request<GlobalSettingsResponse>('/settings/global', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  getCustomProviderPolicy: () =>
+    request<CustomProviderPolicy>('/settings/custom-providers', { cache: 'no-store' }),
+
+  updateCustomProviderPolicy: (payload: CustomProviderPolicyUpdate) =>
+    request<CustomProviderPolicy>('/settings/custom-providers', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
