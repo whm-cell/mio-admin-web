@@ -16,6 +16,7 @@ import {
   imageRouteChoices,
   isKnownImageDriver,
   KLING_IMAGE_ENDPOINTS,
+  KLING_IMAGE_EXPAND_PATH,
 } from './routeFormHelpers';
 
 interface ImageRouteFormProps {
@@ -65,6 +66,8 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
       nextRoute.submitPath = defaults.submitPath;
     }
   }
+  const submitPath = String(nextRoute.submitPath ?? '').trim();
+  const isKlingExpand = driver === 'kling-images' && submitPath === KLING_IMAGE_EXPAND_PATH;
 
   if (driver === 'volcengine-ark-images') {
     delete nextRoute.editPath;
@@ -90,7 +93,10 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
     delete nextRoute.editPath;
     delete nextSpec.resolutionSizeMap;
     nextSpec.requiresAsync = true;
-    const submitPath = String(nextRoute.submitPath ?? '').trim();
+    if (isKlingExpand) {
+      nextRoute.submitPath = submitPath;
+      nextSpec.maxReferenceImages = 1;
+    }
     const queryPath = deriveImageQueryPath('kling-images', submitPath);
     if (queryPath) nextRoute.queryPathTemplate = queryPath;
     else delete nextRoute.queryPathTemplate;
@@ -117,12 +123,14 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
   const openAi = driver === 'openai-images';
   const hasReferences = Number(nextSpec.maxReferenceImages ?? 0) > 0;
   const canEdit = openAi && hasReferences;
-  const supportedOperations = canEdit ? ['generate', 'edit'] : ['generate'];
+  const primaryOperation = isKlingExpand ? 'outpaint' : 'generate';
+  const supportedOperations = canEdit ? ['generate', 'edit'] : [primaryOperation];
   const asyncDraft = nextSpec.async as ImageAsyncDraft | null | undefined;
   const requiresAsync = Boolean(nextSpec.requiresAsync);
   const operations = supportedOperations.filter(
     (operation) =>
-      asyncDraft?.operations?.includes(operation) || (operation === 'generate' && requiresAsync),
+      asyncDraft?.operations?.includes(operation) ||
+      (operation === primaryOperation && requiresAsync),
   );
   const matrix = readResolutionMatrix(nextSpec);
   const matrixBounds = matrix && deriveMatrixBounds(matrix);
@@ -144,13 +152,13 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
       ...nextSpec,
       ...matrixBounds,
       supportedOperations,
-      allowGenerateReferences: !openAi && hasReferences,
+      allowGenerateReferences: !openAi && !isKlingExpand && hasReferences,
       allowMaskPng: canEdit && nextSpec.allowMaskPng === true,
-      allowOutpaintGeometry: false,
+      allowOutpaintGeometry: isKlingExpand,
       async:
         requiresAsync || (!known && asyncDraft)
           ? {
-              operations: operations.length ? operations : ['generate'],
+              operations: operations.length ? operations : [primaryOperation],
               maxQueries: asyncDraft?.maxQueries ?? 120,
               maxAgeSeconds: asyncDraft?.maxAgeSeconds ?? 600,
             }
@@ -177,6 +185,7 @@ export function ImageRouteForm({
   const isKling = driverValue === 'kling-images';
   const currentSubmitPath = String(routeDraft.submitPath ?? '');
   const klingEndpoint = isKling ? findKlingImageEndpoint(currentSubmitPath) : null;
+  const isKlingExpand = klingEndpoint?.submitPath === KLING_IMAGE_EXPAND_PATH;
   const maxRefLimit = klingEndpoint?.maxReferenceImages ?? 16;
   const resolutionMatrix = readResolutionMatrix(paramSpec);
   const updateRoute = (next: RouteDraft) => onChange(normalizeImageRouteDraft(next));
@@ -359,14 +368,15 @@ export function ImageRouteForm({
           )}
           <div>
             <label className="block font-medium text-slate-700 mb-1">
-              最大参考图张数 (0..{maxRefLimit})
+              最大参考图张数 ({isKlingExpand ? '1' : `0..${maxRefLimit}`})
             </label>
             <input
               type="number"
               aria-label="最大参考图张数"
-              min={0}
+              min={isKlingExpand ? 1 : 0}
               max={maxRefLimit}
-              value={maxRefImages}
+              value={isKlingExpand ? 1 : maxRefImages}
+              readOnly={isKlingExpand}
               onChange={(e) => updateParamSpec({ maxReferenceImages: Number(e.target.value) })}
               className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
             />

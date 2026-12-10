@@ -11,6 +11,8 @@ export interface RouteFormDrivers {
   audio?: string[];
 }
 
+export const KLING_IMAGE_EXPAND_PATH = '/kling/v1/images/editing/expand';
+
 export const KLING_IMAGE_ENDPOINTS = [
   {
     submitPath: '/kling/v1/images/generations',
@@ -23,6 +25,12 @@ export const KLING_IMAGE_ENDPOINTS = [
     label: 'Omni 融合生图 (/kling/v1/images/omni-image)',
     referenceFormat: 'image_list' as const,
     maxReferenceImages: 16,
+  },
+  {
+    submitPath: KLING_IMAGE_EXPAND_PATH,
+    label: `原生扩图 (${KLING_IMAGE_EXPAND_PATH})`,
+    referenceFormat: 'image' as const,
+    maxReferenceImages: 1,
   },
 ] as const;
 
