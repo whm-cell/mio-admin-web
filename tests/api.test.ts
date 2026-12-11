@@ -489,6 +489,7 @@ describe('adminApi', () => {
     const path = '/api/v1/admin/settings/custom-providers';
     const initial: CustomProviderPolicy = {
       enabled: false,
+      allowLoopback: false,
       revision: 0,
       updatedBy: null,
       updatedAt: null,
@@ -496,6 +497,7 @@ describe('adminApi', () => {
     const update: CustomProviderPolicyUpdate = { expectedRevision: 0, enabled: true };
     const saved: CustomProviderPolicy = {
       enabled: true,
+      allowLoopback: false,
       revision: 1,
       updatedBy: 'fixture-admin',
       updatedAt: '2026-12-10T00:00:00Z',
@@ -528,6 +530,33 @@ describe('adminApi', () => {
     );
     expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('Content-Type')).toBe(
       'application/json',
+    );
+  });
+
+  it.each([true, false])('passes through a loopback setting of %s', async (allowLoopback) => {
+    const update: CustomProviderPolicyUpdate = {
+      expectedRevision: 1,
+      enabled: true,
+      allowLoopback,
+    };
+    const saved: CustomProviderPolicy = {
+      enabled: true,
+      allowLoopback,
+      revision: 2,
+      updatedBy: 'fixture-admin',
+      updatedAt: '2026-12-10T00:00:00Z',
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(saved));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.updateCustomProviderPolicy(update)).resolves.toEqual(saved);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/admin/settings/custom-providers',
+      expect.objectContaining({
+        method: 'PATCH',
+        credentials: 'include',
+        body: JSON.stringify(update),
+      }),
     );
   });
 

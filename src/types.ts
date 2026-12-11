@@ -493,6 +493,7 @@ export interface UpdateGlobalSettingsInput {
 
 export interface CustomProviderPolicy {
   readonly enabled: boolean;
+  readonly allowLoopback: boolean;
   readonly revision: number;
   readonly updatedBy: string | null;
   readonly updatedAt: string | null;
@@ -501,6 +502,7 @@ export interface CustomProviderPolicy {
 export interface CustomProviderPolicyUpdate {
   readonly expectedRevision: number;
   readonly enabled: boolean;
+  readonly allowLoopback?: boolean;
 }
 
 export interface DramaSettings {
