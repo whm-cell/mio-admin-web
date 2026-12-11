@@ -1,6 +1,8 @@
 import { PROVIDER_OPERATIONS } from './types';
 import type {
   AdminAccount,
+  AdminAnnouncement,
+  AdminAnnouncementsListResponse,
   AdminAuditLog,
   AdminCatalogSummary,
   AdminDynamicSceneView,
@@ -82,6 +84,10 @@ interface ModelMutationInput {
 }
 
 export const CODE_LABELS: Record<string, string> = {
+  NOTIFICATIONS_UNAVAILABLE: '后端未启用系统通知服务或通知数据库暂不可用',
+  ANNOUNCEMENT_NOT_FOUND: '未找到目标系统通知，可能已被删除',
+  ANNOUNCEMENT_INPUT_INVALID:
+    '通知内容或参数不合法，请检查标题（1–200 字）、正文（1–16000 字）与生效时间',
   ADMIN_UNAUTHORIZED: '管理员登录已过期，请重新登录',
   ADMIN_INVALID_CREDENTIALS: '用户名或密码错误',
   ADMIN_PASSWORD_MISMATCH: '当前原始密码不正确',
@@ -175,7 +181,54 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const MODEL_SPECS_BATCH_LIMIT = 20;
 
+export interface AnnouncementInput {
+  title: string;
+  body: string;
+  enabled?: boolean;
+  popup?: boolean;
+  effectiveAt?: string | null;
+}
+
 export const adminApi = {
+  listAnnouncements: (page = 1, pageSize = 10) =>
+    request<AdminAnnouncementsListResponse>(`/announcements?page=${page}&pageSize=${pageSize}`),
+
+  getAnnouncement: (id: string) =>
+    request<{ announcement: AdminAnnouncement }>(`/announcements/${encodeURIComponent(id)}`),
+
+  createAnnouncement: (payload: AnnouncementInput) =>
+    request<{ announcement: AdminAnnouncement }>('/announcements', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateAnnouncement: (id: string, payload: Partial<AnnouncementInput>) =>
+    request<{ announcement: AdminAnnouncement }>(`/announcements/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  publishAnnouncement: (id: string) =>
+    request<{ announcement: AdminAnnouncement }>(
+      `/announcements/${encodeURIComponent(id)}/publish`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    ),
+
+  unpublishAnnouncement: (id: string) =>
+    request<{ announcement: AdminAnnouncement }>(
+      `/announcements/${encodeURIComponent(id)}/unpublish`,
+      {
+        method: 'POST',
+        body: JSON.stringify({}),
+      },
+    ),
+
+  deleteAnnouncement: (id: string) =>
+    request<{ ok: boolean }>(`/announcements/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+
   me: () => request<{ admin: AdminAccount }>('/auth/me'),
 
   login: (username: string, password: string) =>

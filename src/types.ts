@@ -1,3 +1,25 @@
+export type AnnouncementStatus = 'draft' | 'published';
+
+export interface AdminAnnouncement {
+  id: string;
+  title: string;
+  body: string;
+  status: AnnouncementStatus;
+  enabled: boolean;
+  popup: boolean;
+  effectiveAt: string | null;
+  publishedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminAnnouncementsListResponse {
+  items: AdminAnnouncement[];
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
 export type Category = 'chat' | 'image' | 'video' | 'voice' | 'music';
 
 export const PROVIDER_OPERATIONS = [

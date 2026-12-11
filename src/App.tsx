@@ -1,4 +1,5 @@
 import {
+  Bell,
   Activity,
   Blocks,
   ChevronDown,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { adminApi } from './api';
+import { AnnouncementsPage } from './components/AnnouncementsPage';
 import { AccountSettingsPage } from './components/AccountSettingsPage';
 import { ComputeWorkersPage } from './components/ComputeWorkersPage';
 import { DynamicModelsPage } from './components/DynamicModelsPage';
@@ -34,7 +36,14 @@ export type ModelNavKey =
   'models-dynamic' | 'models-onelink' | 'models-manual' | 'models-templates';
 
 export type NavKey =
-  ModelNavKey | 'monitoring' | 'workers' | 'revisions' | 'settings' | 'onelink-sandbox' | 'account';
+  | ModelNavKey
+  | 'announcements'
+  | 'monitoring'
+  | 'workers'
+  | 'revisions'
+  | 'settings'
+  | 'onelink-sandbox'
+  | 'account';
 
 interface NavEntry {
   key: NavKey;
@@ -51,6 +60,7 @@ const MODEL_SUB_ITEMS: readonly NavEntry[] = [
 ];
 
 const OTHER_NAV_ITEMS: readonly NavEntry[] = [
+  { key: 'announcements', label: '系统通知', subtitle: '纯文本通知草稿、发布与撤回', icon: Bell },
   {
     key: 'monitoring',
     label: '运行与中间件监控',
@@ -324,6 +334,9 @@ export default function App() {
             <ComputeWorkersPage onSessionExpired={() => setAdmin(null)} />
           )}
           {activeNav === 'revisions' && <RevisionsPage initialRawModelId={revisionsModelFilter} />}
+          {activeNav === 'announcements' && (
+            <AnnouncementsPage onSessionExpired={() => setAdmin(null)} />
+          )}
           {activeNav === 'settings' && <GlobalSettingsPage />}
           {activeNav === 'onelink-sandbox' && <OneLinkAuthSandboxPage />}
           {activeNav === 'account' && (

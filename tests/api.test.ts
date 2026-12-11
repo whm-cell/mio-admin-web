@@ -25,6 +25,68 @@ describe('adminApi', () => {
     vi.unstubAllGlobals();
   });
 
+  it('uses all seven announcement contracts with encoded IDs and exact bodies', async () => {
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
+      jsonResponse({
+        ok: true,
+        announcement: { id: 'a/b' },
+        items: [],
+        page: 1,
+        pageSize: 10,
+        hasMore: false,
+      }),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+    await adminApi.listAnnouncements();
+    await adminApi.listAnnouncements(2, 5);
+    await adminApi.getAnnouncement('a/b ?');
+    const payload = {
+      title: '通知',
+      body: '<script>纯文本</script>',
+      enabled: true,
+      popup: false,
+      effectiveAt: null,
+    };
+    await adminApi.createAnnouncement(payload);
+    await adminApi.updateAnnouncement('a/b ?', { title: '新标题' });
+    await adminApi.publishAnnouncement('a/b ?');
+    await adminApi.unpublishAnnouncement('a/b ?');
+    await adminApi.deleteAnnouncement('a/b ?');
+    const base = '/api/v1/admin/announcements';
+    const encoded = `${base}/a%2Fb%20%3F`;
+    expect(
+      fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body]),
+    ).toEqual([
+      [`${base}?page=1&pageSize=10`, 'GET', undefined],
+      [`${base}?page=2&pageSize=5`, 'GET', undefined],
+      [encoded, 'GET', undefined],
+      [base, 'POST', JSON.stringify(payload)],
+      [encoded, 'PATCH', JSON.stringify({ title: '新标题' })],
+      [`${encoded}/publish`, 'POST', '{}'],
+      [`${encoded}/unpublish`, 'POST', '{}'],
+      [encoded, 'DELETE', undefined],
+    ]);
+    for (const [, init] of fetchMock.mock.calls) expect(init?.credentials).toBe('include');
+    expect(new Headers(fetchMock.mock.calls[7]?.[1]?.headers).has('Content-Type')).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(8);
+  });
+
+  it.each([
+    ['NOTIFICATIONS_UNAVAILABLE', '后端未启用系统通知服务或通知数据库暂不可用', 503],
+    ['ANNOUNCEMENT_NOT_FOUND', '未找到目标系统通知，可能已被删除', 404],
+    [
+      'ANNOUNCEMENT_INPUT_INVALID',
+      '通知内容或参数不合法，请检查标题（1–200 字）、正文（1–16000 字）与生效时间',
+      400,
+    ],
+  ])('localizes announcement error %s', async (code, message, status) => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(jsonResponse({ error: { code } }, Number(status))),
+    );
+    await expect(adminApi.listAnnouncements()).rejects.toMatchObject({ code, message, status });
+  });
+
   it('sends credentials: include and sets Content-Type: application/json when body is present', async () => {
     const fetchMock = vi.fn<typeof fetch>();
     fetchMock
