@@ -4,6 +4,8 @@ import { parseSubjectImageConcurrency } from '../src/components/DramaSettingsCar
 import type {
   AdminDynamicSceneView,
   AdminPlatformDefaultItem,
+  CustomProviderPolicy,
+  CustomProviderPolicyUpdate,
   DramaSettings,
   DramaSettingsUpdate,
   GlobalSettingsResponse,
@@ -481,6 +483,81 @@ describe('adminApi', () => {
     await expect(
       adminApi.updateDramaSettings({ expectedRevision: 3, subjectImageConcurrency: 2.5 }),
     ).rejects.toMatchObject({ status: 400, code: 'ADMIN_INPUT_INVALID' });
+  });
+
+  it('reads and patches the custom provider policy with the admin session and exact revision', async () => {
+    const path = '/api/v1/admin/settings/custom-providers';
+    const initial: CustomProviderPolicy = {
+      enabled: false,
+      allowLoopback: false,
+      revision: 0,
+      updatedBy: null,
+      updatedAt: null,
+    };
+    const update: CustomProviderPolicyUpdate = { expectedRevision: 0, enabled: true };
+    const saved: CustomProviderPolicy = {
+      enabled: true,
+      allowLoopback: false,
+      revision: 1,
+      updatedBy: 'fixture-admin',
+      updatedAt: '2026-12-10T00:00:00Z',
+    };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(initial))
+      .mockResolvedValueOnce(jsonResponse(saved));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.getCustomProviderPolicy()).resolves.toEqual(initial);
+    await expect(adminApi.updateCustomProviderPolicy(update)).resolves.toEqual(saved);
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      1,
+      path,
+      expect.objectContaining({
+        cache: 'no-store',
+        credentials: 'include',
+      }),
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.method ?? 'GET').toBe('GET');
+    expect(fetchMock).toHaveBeenNthCalledWith(
+      2,
+      path,
+      expect.objectContaining({
+        method: 'PATCH',
+        credentials: 'include',
+        body: JSON.stringify(update),
+      }),
+    );
+    expect(new Headers(fetchMock.mock.calls[1]?.[1]?.headers).get('Content-Type')).toBe(
+      'application/json',
+    );
+  });
+
+  it.each([true, false])('passes through a loopback setting of %s', async (allowLoopback) => {
+    const update: CustomProviderPolicyUpdate = {
+      expectedRevision: 1,
+      enabled: true,
+      allowLoopback,
+    };
+    const saved: CustomProviderPolicy = {
+      enabled: true,
+      allowLoopback,
+      revision: 2,
+      updatedBy: 'fixture-admin',
+      updatedAt: '2026-12-10T00:00:00Z',
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockResolvedValueOnce(jsonResponse(saved));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(adminApi.updateCustomProviderPolicy(update)).resolves.toEqual(saved);
+    expect(fetchMock).toHaveBeenCalledExactlyOnceWith(
+      '/api/v1/admin/settings/custom-providers',
+      expect.objectContaining({
+        method: 'PATCH',
+        credentials: 'include',
+        body: JSON.stringify(update),
+      }),
+    );
   });
 
   it('maps 409 SETTINGS_CONFLICT to localized ApiClientError', async () => {
