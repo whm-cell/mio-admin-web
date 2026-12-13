@@ -1,7 +1,10 @@
+import { HookFrame, allElements, button, element, fire, textContent } from './componentHarness';
+import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resolveInitialNav } from '../src/App';
 import { ApiClientError, CODE_LABELS, adminApi, userAuthApi } from '../src/api';
 import {
+  OneLinkSsoSettingsCard,
   formatRegisterOutcomeFeedback,
   getRegistrationStatusBadge,
   shouldPreserveDraftAfterRegister,
@@ -355,6 +358,135 @@ describe('vite.config parseAllowedHosts', () => {
       'a.example.test',
       'b.example.test',
     ]);
+  });
+});
+
+describe('万联单点登录配置', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const toggle = (tree: ReactNode) => element(tree, (node) => node.props.role === 'switch');
+  const client = (tree: ReactNode) => element(tree, (node) => node.type === 'input');
+  const submit = (tree: ReactNode) =>
+    fire(
+      element(tree, (node) => node.type === 'form'),
+      'onSubmit',
+      { preventDefault: vi.fn() },
+    );
+
+  async function open(initial = makeSampleSsoView()) {
+    vi.spyOn(adminApi, 'getOneLinkSso').mockResolvedValueOnce(initial);
+    const frame = new HookFrame();
+    const view = () => frame.render(OneLinkSsoSettingsCard);
+    await vi.waitFor(() =>
+      expect(toggle(view()).props['aria-checked']).toBe(initial.config.enabled),
+    );
+    return view;
+  }
+
+  it('详情默认收起，未配置时外露阻断和联调风险，禁止切换和注册', async () => {
+    const initial = makeSampleSsoView();
+    initial.runtime.configured = false;
+    initial.config.lastRegisterTraceId = 'trace-fixture';
+    const register = vi.spyOn(adminApi, 'registerOneLinkSso');
+    const view = await open(initial);
+    expect(toggle(view()).props.disabled).toBe(true);
+    expect(textContent(view())).toContain('暂时无法切换');
+    expect(textContent(view())).toContain('联调风险');
+    expect(button(view(), '详情 ▾').props['aria-expanded']).toBe(false);
+    expect(allElements(view()).some((node) => node.type === 'dl')).toBe(false);
+    fire(button(view(), '详情 ▾'), 'onClick');
+    const info = element(view(), (node) => node.type === 'dl');
+    expect(textContent(info)).toContain(initial.runtime.callbackUrl);
+    expect(textContent(info)).toContain('trace-fixture');
+    expect(button(view(), '注册万联客户端').props.disabled).toBe(true);
+    fire(button(view(), '收起 ▴'), 'onClick');
+    expect(button(view(), '详情 ▾').props['aria-expanded']).toBe(false);
+    expect(register).not.toHaveBeenCalled();
+  });
+
+  it('拒绝保留标识，收起后仍可还原并按版本保存开关与回调标识', async () => {
+    const initial = makeSampleSsoView();
+    const patch = vi.spyOn(adminApi, 'updateOneLinkSso').mockResolvedValueOnce({
+      ...initial,
+      config: { ...initial.config, enabled: true, expectedClientId: 'app', revision: 1 },
+    });
+    const view = await open(initial);
+    fire(button(view(), '详情 ▾'), 'onClick');
+    fire(client(view()), 'onChange', { target: { value: 'routerClientId' } });
+    expect(client(view()).props['aria-invalid']).toBe(true);
+    expect(button(view(), '保存万联 SSO 配置').props.disabled).toBe(true);
+    submit(view());
+    expect(patch).not.toHaveBeenCalled();
+    fire(button(view(), '收起 ▴'), 'onClick');
+    fire(button(view(), '还原'), 'onClick');
+    fire(button(view(), '详情 ▾'), 'onClick');
+    expect(client(view()).props.value).toBe('');
+    fire(client(view()), 'onChange', { target: { value: ' app ' } });
+    fire(button(view(), '收起 ▴'), 'onClick');
+    fire(toggle(view()), 'onClick');
+    expect(button(view(), '保存万联 SSO 配置').props.disabled).toBe(false);
+    submit(view());
+    expect(patch).toHaveBeenCalledExactlyOnceWith({
+      expectedRevision: 0,
+      enabled: true,
+      expectedClientId: 'app',
+    });
+    await vi.waitFor(() => expect(textContent(view())).toContain('已保存'));
+    expect(allElements(view()).some((node) => node.props.type === 'submit')).toBe(false);
+    fire(button(view(), '详情 ▾'), 'onClick');
+    expect(client(view()).props.value).toBe('app');
+  });
+
+  it('保存报错和版本冲突均展开详情，重载只读取最新配置', async () => {
+    const initial = makeSampleSsoView();
+    const patch = vi
+      .spyOn(adminApi, 'updateOneLinkSso')
+      .mockRejectedValueOnce(new Error('万联不可用'))
+      .mockRejectedValueOnce(new ApiClientError(409, 'SETTINGS_CONFLICT', '已更新'));
+    const view = await open(initial);
+    vi.mocked(adminApi.getOneLinkSso).mockResolvedValueOnce({
+      ...initial,
+      config: { ...initial.config, revision: 3, expectedClientId: 'fresh' },
+    });
+    fire(toggle(view()), 'onClick');
+    submit(view());
+    await vi.waitFor(() => expect(textContent(view())).toContain('万联不可用'));
+    expect(button(view(), '收起 ▴').props['aria-expanded']).toBe(true);
+    fire(button(view(), '收起 ▴'), 'onClick');
+    submit(view());
+    await vi.waitFor(() => expect(textContent(view())).toContain('配置冲突'));
+    expect(button(view(), '收起 ▴').props['aria-expanded']).toBe(true);
+    fire(button(view(), '重新加载最新配置'), 'onClick');
+    await vi.waitFor(() => expect(client(view()).props.value).toBe('fresh'));
+    expect(toggle(view()).props['aria-checked']).toBe(false);
+    expect(patch).toHaveBeenCalledTimes(2);
+  });
+
+  it('注册结果自动展开，同版本被拒后保留草稿和回执', async () => {
+    const initial = makeSampleSsoView();
+    let finish!: (value: RegisterOneLinkSsoResponse) => void;
+    const register = vi.spyOn(adminApi, 'registerOneLinkSso').mockReturnValueOnce(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const view = await open(initial);
+    fire(button(view(), '详情 ▾'), 'onClick');
+    fire(client(view()), 'onChange', { target: { value: 'edited' } });
+    fire(button(view(), '注册万联客户端'), 'onClick');
+    expect(toggle(view()).props.disabled).toBe(true);
+    fire(button(view(), '收起 ▴'), 'onClick');
+    finish({
+      ...initial,
+      outcome: 'rejected',
+      upstreamCode: 364,
+      errorCode: 'ONELINK_CLIENT_TEMPLATE_MISSING',
+      traceId: 'trace-rejected',
+    });
+    await vi.waitFor(() => expect(textContent(view())).toContain('trace-rejected'));
+    expect(client(view()).props.value).toBe('edited');
+    expect(button(view(), '保存万联 SSO 配置').props.disabled).toBe(false);
+    expect(register).toHaveBeenCalledOnce();
   });
 });
 

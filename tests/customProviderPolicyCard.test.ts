@@ -1,4 +1,4 @@
-import { HookFrame, allElements, element, fire, textContent } from './componentHarness';
+import { HookFrame, button, element, fire, textContent } from './componentHarness';
 import { createElement } from 'react';
 import type { ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -274,10 +274,11 @@ describe('custom provider policy on Global Settings', () => {
     expect(textContent(view())).not.toContain('允许本地回环地址');
   });
 
-  it('shows a failed refresh and removes write access to the stale policy', async () => {
+  it('keeps the last policy read-only after a failed conflict refresh and retries only the read', async () => {
     vi.spyOn(adminApi, 'getCustomProviderPolicy')
       .mockResolvedValueOnce(disabled)
-      .mockRejectedValueOnce(new Error('服务暂时不可用'));
+      .mockRejectedValueOnce(new Error('服务暂时不可用'))
+      .mockResolvedValueOnce(enabled);
     const patch = vi
       .spyOn(adminApi, 'updateCustomProviderPolicy')
       .mockRejectedValueOnce(new ApiClientError(409, 'SETTINGS_CONFLICT', '全局配置已变更'));
@@ -285,10 +286,12 @@ describe('custom provider policy on Global Settings', () => {
     view();
     await vi.waitFor(() => expect(control(view()).props['aria-checked']).toBe(false));
     fire(control(view()), 'onClick');
-    await vi.waitFor(() =>
-      expect(status(view())).toContain('刷新开关失败（服务暂时不可用），请刷新页面后重试'),
-    );
-    expect(allElements(view()).some((node) => node.props.role === 'switch')).toBe(false);
+    await vi.waitFor(() => expect(status(view())).toContain('刷新开关失败（服务暂时不可用）'));
+    expect(control(view()).props).toMatchObject({ disabled: true, 'aria-checked': false });
+    fire(button(view(), '重试'), 'onClick');
+    await vi.waitFor(() => expect(control(view()).props['aria-checked']).toBe(true));
+    expect(control(view()).props.disabled).toBe(false);
+    expect(adminApi.getCustomProviderPolicy).toHaveBeenCalledTimes(3);
     expect(patch).toHaveBeenCalledTimes(1);
   });
 });

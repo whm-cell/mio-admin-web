@@ -27,6 +27,8 @@ import type {
   DramaSettings,
   DramaSettingsUpdate,
   GlobalSettingsResponse,
+  MaterialAuthSettings,
+  MaterialAuthSettingsUpdate,
   ModelOriginSource,
   MonitoringData,
   MonitoringWindow,
@@ -89,6 +91,8 @@ export const CODE_LABELS: Record<string, string> = {
   ANNOUNCEMENT_INPUT_INVALID:
     '通知内容或参数不合法，请检查标题（1–200 字）、正文（1–16000 字）与生效时间',
   ADMIN_UNAUTHORIZED: '管理员登录已过期，请重新登录',
+  ADMIN_UNAVAILABLE: '管理服务暂不可用，请稍后重试',
+  MATERIAL_AUTH_UNAVAILABLE: '真人认证服务尚未就绪，请检查后端素材服务配置后刷新',
   ADMIN_INVALID_CREDENTIALS: '用户名或密码错误',
   ADMIN_PASSWORD_MISMATCH: '当前原始密码不正确',
   ADMIN_USERNAME_TAKEN: '该用户名已被占用',
@@ -470,6 +474,15 @@ export const adminApi = {
 
   updateCustomProviderPolicy: (payload: CustomProviderPolicyUpdate) =>
     request<CustomProviderPolicy>('/settings/custom-providers', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  getMaterialAuthSettings: () =>
+    request<MaterialAuthSettings>('/settings/material-auth', { cache: 'no-store' }),
+
+  updateMaterialAuthSettings: (payload: MaterialAuthSettingsUpdate) =>
+    request<MaterialAuthSettings>('/settings/material-auth', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),

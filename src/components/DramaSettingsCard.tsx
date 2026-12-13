@@ -1,8 +1,14 @@
-import { Images, RefreshCw, Save } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiClientError, adminApi } from '../api';
 import type { DramaSettings } from '../types';
+import {
+  ReloadMessage,
+  SaveActions,
+  SettingsTooltip,
+  settingsError,
+  useSettingsRead,
+} from './SettingsPrimitives';
 
 export function parseSubjectImageConcurrency(
   raw: string,
@@ -12,67 +18,49 @@ export function parseSubjectImageConcurrency(
   return Number.isInteger(value) && value >= bounds.min && value <= bounds.max ? value : null;
 }
 
-function errorMessage(err: unknown): string {
-  if (err instanceof ApiClientError) {
-    if (err.status === 409 && err.code === 'SETTINGS_CONFLICT') {
-      return `配置版本冲突（${err.code}）。请点击“刷新配置”获取最新版本，核对并发上限后再保存。`;
-    }
-    return `${err.code} · ${err.message}`;
-  }
-  return err instanceof Error ? err.message : String(err);
-}
-
-export function DramaSettingsCard() {
-  const [settings, setSettings] = useState<DramaSettings | null>(null);
-  const [draft, setDraft] = useState('');
-  const [error, setError] = useState<string | null>(null);
+export function DramaSettingsCard({
+  embedded = false,
+  refreshToken = 0,
+}: { embedded?: boolean; refreshToken?: number } = {}) {
   const [saving, setSaving] = useState(false);
-  const [refreshCount, setRefreshCount] = useState(0);
+  const { saved, setSaved, loading, loadError, retry } = useSettingsRead(
+    adminApi.getDramaSettings,
+    refreshToken,
+    saving,
+  );
+  const [draft, setDraft] = useState<{ value: string; expectedRevision: number } | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [conflict, setConflict] = useState(false);
 
-  useEffect(() => {
-    let active = true;
-    async function load() {
-      try {
-        const current = await adminApi.getDramaSettings();
-        if (active) {
-          setSettings(current);
-          setDraft(String(current.subjectImageConcurrency));
-        }
-      } catch (err) {
-        if (active) setError(errorMessage(err));
-      }
-    }
-    void load();
-    return () => {
-      active = false;
-    };
-  }, [refreshCount]);
+  const busy = loading || saving;
+  const value = draft?.value ?? String(saved?.subjectImageConcurrency ?? '');
+  const limit = saved ? parseSubjectImageConcurrency(value, saved.bounds) : null;
+  const dirty = saved !== null && limit !== saved.subjectImageConcurrency;
+  const hasConflict = conflict || (dirty && draft?.expectedRevision !== saved?.revision);
 
-  const loading = settings === null && error === null;
-  const subjectImageConcurrency = settings
-    ? parseSubjectImageConcurrency(draft, settings.bounds)
-    : null;
-
-  function refresh() {
-    setSettings(null);
-    setError(null);
-    setRefreshCount((count) => count + 1);
+  function reset() {
+    setDraft(null);
+    setSaveError(null);
   }
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!settings || saving || subjectImageConcurrency === null) return;
+    if (!saved || !dirty || limit === null || busy || loadError || hasConflict) return;
     setSaving(true);
-    setError(null);
+    setSaveError(null);
     try {
       const updated = await adminApi.updateDramaSettings({
-        expectedRevision: settings.revision,
-        subjectImageConcurrency,
+        expectedRevision: saved.revision,
+        subjectImageConcurrency: limit,
       });
-      setSettings(updated);
-      setDraft(String(updated.subjectImageConcurrency));
+      setSaved(updated);
+      reset();
     } catch (err) {
-      setError(errorMessage(err));
+      if (err instanceof ApiClientError && err.code === 'SETTINGS_CONFLICT') {
+        setConflict(true);
+      } else {
+        setSaveError(settingsError(err));
+      }
     } finally {
       setSaving(false);
     }
@@ -81,108 +69,94 @@ export function DramaSettingsCard() {
   return (
     <section
       aria-labelledby="drama-settings-title"
-      className="rounded-xl bg-white border border-slate-200 p-5 space-y-4"
+      aria-busy={busy}
+      className={embedded ? undefined : 'rounded-xl border border-slate-200 bg-white'}
     >
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <div className="h-10 w-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
-            <Images className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 id="drama-settings-title" className="text-sm font-semibold text-slate-900">
-                漫剧主体批量生图
-              </h3>
-              {settings && (
-                <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-50 text-indigo-700">
-                  {settings.revision === 0
-                    ? '使用默认值（未入库）'
-                    : `配置版本 v${settings.revision}`}
-                </span>
-              )}
-            </div>
-            {settings && (
-              <p className="text-xs text-slate-500 mt-1">
-                最近更新人：{settings.updatedBy ?? '—'} · 最近更新时间：
-                {settings.updatedAt ? (
-                  <time dateTime={settings.updatedAt}>
-                    {new Date(settings.updatedAt).toLocaleString('zh-CN')}
-                  </time>
-                ) : (
-                  '—'
-                )}
-              </p>
-            )}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={refresh}
-          disabled={loading || saving}
-          className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          {loading ? '加载中…' : '刷新配置'}
-        </button>
-      </div>
-
-      {error !== null && (
-        <p
-          role="alert"
-          className="rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700"
-        >
-          {error}
-        </p>
-      )}
-
-      {settings && (
-        <form onSubmit={save} className="space-y-4">
-          <p role="status" className="rounded-lg bg-slate-50 px-3.5 py-2.5 text-xs text-slate-700">
-            当前生效的单用户并发上限{' '}
-            <strong className="text-slate-900">{settings.subjectImageConcurrency}</strong>
-          </p>
-          <div className="space-y-1.5">
-            <label
-              htmlFor="drama-subject-image-concurrency"
-              className="block text-xs font-semibold text-slate-900"
-            >
-              单用户并发上限
+      <form
+        noValidate
+        onSubmit={save}
+        className="flex min-h-16 flex-wrap items-center justify-between gap-x-4 gap-y-2 px-5 py-3 text-xs tabular-nums"
+      >
+        <div className="relative flex items-center gap-1.5">
+          <h3 id="drama-settings-title" className="text-sm font-semibold text-slate-900">
+            <label htmlFor="drama-subject-image-concurrency">
+              漫剧主体批量生图 · 单用户并发上限
             </label>
+          </h3>
+          {saved && (
+            <SettingsTooltip id="drama-concurrency-hint" label="单用户并发上限范围">
+              每位用户可同时生成的主体图片数量，范围为 {saved.bounds.min} 至 {saved.bounds.max}
+              ，默认值为 {saved.bounds.default}。
+            </SettingsTooltip>
+          )}
+        </div>
+        {saved ? (
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {dirty && (
+              <SaveActions
+                label="保存并发上限"
+                busy={busy}
+                saving={saving}
+                invalid={limit === null || hasConflict || Boolean(loadError)}
+                onReset={reset}
+              />
+            )}
             <input
               id="drama-subject-image-concurrency"
               type="number"
               required
-              min={settings.bounds.min}
-              max={settings.bounds.max}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              disabled={saving}
-              aria-invalid={subjectImageConcurrency === null}
-              aria-describedby="drama-concurrency-hint"
-              className="w-32 rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900 focus-visible:outline-indigo-600 disabled:opacity-50"
-            />
-            <p
-              id="drama-concurrency-hint"
-              className={
-                subjectImageConcurrency === null
-                  ? 'text-xs text-rose-700'
-                  : 'text-xs text-slate-500'
+              min={saved.bounds.min}
+              max={saved.bounds.max}
+              value={value}
+              onChange={(event) => {
+                const next = event.target.value;
+                setDraft(
+                  parseSubjectImageConcurrency(next, saved.bounds) === saved.subjectImageConcurrency
+                    ? null
+                    : { value: next, expectedRevision: draft?.expectedRevision ?? saved.revision },
+                );
+                setSaveError(null);
+              }}
+              disabled={busy}
+              aria-invalid={limit === null}
+              aria-describedby={
+                limit === null ? 'drama-concurrency-error' : 'drama-concurrency-hint'
               }
-            >
-              {subjectImageConcurrency === null && '输入无效。'}请输入 {settings.bounds.min} 至{' '}
-              {settings.bounds.max} 之间的整数，默认值为 {settings.bounds.default}。
-            </p>
+              className="w-24 rounded-md border border-slate-300 px-2.5 py-1.5 text-right text-sm text-slate-900 tabular-nums focus-visible:outline-indigo-500 disabled:opacity-50 aria-invalid:border-rose-400"
+            />
           </div>
-          <button
-            type="submit"
-            disabled={saving || subjectImageConcurrency === null}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-700 disabled:opacity-40"
-          >
-            <Save className="h-3.5 w-3.5" />
-            {saving ? '保存中…' : '保存并发上限'}
-          </button>
-        </form>
-      )}
+        ) : (
+          !loadError && (
+            <span role="status" className="text-slate-500">
+              读取中…
+            </span>
+          )
+        )}
+        {saved && limit === null && (
+          <p id="drama-concurrency-error" role="alert" className="w-full text-right text-rose-700">
+            请输入 {saved.bounds.min} 至 {saved.bounds.max} 之间的整数
+          </p>
+        )}
+        {saveError && (
+          <p role="alert" className="w-full break-words text-right text-rose-700">
+            {saveError}
+          </p>
+        )}
+        {(loadError || hasConflict) && (
+          <ReloadMessage
+            error={loadError}
+            busy={busy}
+            onReload={() =>
+              retry(() => {
+                if (hasConflict) {
+                  reset();
+                  setConflict(false);
+                }
+              })
+            }
+          />
+        )}
+      </form>
     </section>
   );
 }
