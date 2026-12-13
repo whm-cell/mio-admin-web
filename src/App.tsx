@@ -82,7 +82,7 @@ const OTHER_NAV_ITEMS: readonly NavEntry[] = [
   {
     key: 'settings',
     label: '全局配置',
-    subtitle: '邮箱登录、手机验证码与万联 SSO 配置',
+    subtitle: '登录认证、外部接入与运行限额',
     icon: SlidersHorizontal,
   },
   {
@@ -337,7 +337,9 @@ export default function App() {
           {activeNav === 'announcements' && (
             <AnnouncementsPage onSessionExpired={() => setAdmin(null)} />
           )}
-          {activeNav === 'settings' && <GlobalSettingsPage />}
+          {activeNav === 'settings' && (
+            <GlobalSettingsPage onOpenRevisions={() => handleSelectNav('revisions')} />
+          )}
           {activeNav === 'onelink-sandbox' && <OneLinkAuthSandboxPage />}
           {activeNav === 'account' && (
             <AccountSettingsPage admin={admin} onAdminUpdated={(next) => setAdmin(next)} />

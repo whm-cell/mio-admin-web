@@ -527,6 +527,22 @@ export interface CustomProviderPolicyUpdate {
   readonly allowLoopback?: boolean;
 }
 
+export interface MaterialAuthSettings {
+  readonly enabled: boolean;
+  readonly publicBaseUrl: string | null;
+  readonly source: 'admin' | 'environment' | 'unset';
+  readonly available: boolean;
+  readonly revision: number;
+  readonly updatedBy: string | null;
+  readonly updatedAt: string | null;
+}
+
+export interface MaterialAuthSettingsUpdate {
+  readonly expectedRevision: number;
+  readonly enabled: boolean;
+  readonly publicBaseUrl: string | null;
+}
+
 export interface DramaSettings {
   readonly revision: number;
   readonly subjectImageConcurrency: number;
