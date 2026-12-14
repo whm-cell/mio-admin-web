@@ -1,3 +1,31 @@
+export interface AdminUserItem {
+  userId: string;
+  displayId: string | null;
+  name: string;
+  phoneNumber: string | null;
+  email: string | null;
+  loginMethods: ('phone' | 'email' | 'wechat' | 'onelink')[];
+  status: 'active' | 'disabled' | 'deleted';
+  createdAt: string;
+}
+
+export interface AdminUserDetail extends AdminUserItem {
+  wechatNickname: string | null;
+  disabledAt: string | null;
+  deletedAt: string | null;
+  updatedAt: string;
+  activeSessionCount: number;
+  lastSessionAt: string | null;
+}
+
+export interface AdminUsersListResponse {
+  items: AdminUserItem[];
+  total: number;
+  page: number;
+  pageSize: number;
+  hasMore: boolean;
+}
+
 export type AnnouncementStatus = 'draft' | 'published';
 
 export interface AdminAnnouncement {

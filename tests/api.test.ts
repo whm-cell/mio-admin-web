@@ -25,6 +25,49 @@ describe('adminApi', () => {
     vi.unstubAllGlobals();
   });
 
+  it('uses the user detail, rename and account control contracts with the admin session', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () =>
+        jsonResponse({ user: { userId: 'User_24-AX' }, revokedSessions: 3 }),
+      );
+    vi.stubGlobal('fetch', fetchMock);
+    const id = 'User_24-AX';
+    const path = `/api/v1/admin/users/${id}`;
+    await adminApi.getUser(id);
+    await adminApi.renameUser(id, '木棉');
+    await expect(adminApi.disableUser(id)).resolves.toMatchObject({ revokedSessions: 3 });
+    await adminApi.enableUser(id);
+    expect(
+      fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body]),
+    ).toEqual([
+      [path, 'GET', undefined],
+      [path, 'PATCH', JSON.stringify({ name: '木棉' })],
+      [`${path}/disable`, 'POST', '{}'],
+      [`${path}/enable`, 'POST', '{}'],
+    ]);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.credentials).toBe('include');
+      if (init?.body)
+        expect(new Headers(init.headers).get('Content-Type')).toBe('application/json');
+    }
+  });
+
+  it.each([
+    ['USER_NOT_FOUND', '用户不存在', 404],
+    ['ACCOUNT_DELETED', '该账号已注销，无法修改或恢复', 409],
+  ] as const)(
+    'localizes %s when a user changes after the list loads',
+    async (code, message, status) => {
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error: { code } }, status)));
+      await expect(adminApi.renameUser('User_24-AX', '木棉')).rejects.toMatchObject({
+        code,
+        message,
+        status,
+      });
+    },
+  );
+
   it('uses all seven announcement contracts with encoded IDs and exact bodies', async () => {
     const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () =>
       jsonResponse({

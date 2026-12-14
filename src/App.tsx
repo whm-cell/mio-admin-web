@@ -15,8 +15,10 @@ import {
   SlidersHorizontal,
   Sparkles,
   UserCog,
+  Users,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import type { ComponentProps } from 'react';
 import { adminApi } from './api';
 import { AnnouncementsPage } from './components/AnnouncementsPage';
 import { AccountSettingsPage } from './components/AccountSettingsPage';
@@ -30,6 +32,7 @@ import { OneLinkAuthSandboxPage } from './components/OneLinkAuthSandboxPage';
 import { OneLinkModelsPage } from './components/OneLinkModelsPage';
 import { RevisionsPage } from './components/RevisionsPage';
 import { TemplatesPage } from './components/TemplatesPage';
+import { UsersPage } from './components/UsersPage';
 import type { AdminAccount } from './types';
 
 export type ModelNavKey =
@@ -37,6 +40,7 @@ export type ModelNavKey =
 
 export type NavKey =
   | ModelNavKey
+  | 'users'
   | 'announcements'
   | 'monitoring'
   | 'workers'
@@ -60,6 +64,7 @@ const MODEL_SUB_ITEMS: readonly NavEntry[] = [
 ];
 
 const OTHER_NAV_ITEMS: readonly NavEntry[] = [
+  { key: 'users', label: '人员管理', subtitle: 'C 端用户查询、改名与账号启停', icon: Users },
   { key: 'announcements', label: '系统通知', subtitle: '纯文本通知草稿、发布与撤回', icon: Bell },
   {
     key: 'monitoring',
@@ -122,7 +127,7 @@ export default function App() {
     resolveInitialNav(window.location.search),
   );
   const [modelsExpanded, setModelsExpanded] = useState(true);
-  const [revisionsModelFilter, setRevisionsModelFilter] = useState('');
+  const [revisions, setRevisions] = useState<ComponentProps<typeof RevisionsPage>>();
   const [onelinkInitialSearch, setOnelinkInitialSearch] = useState('');
   const [manualInitialSearch, setManualInitialSearch] = useState('');
 
@@ -138,6 +143,7 @@ export default function App() {
 
   const handleSelectNav = (next: NavKey) => {
     setActiveNav(next);
+    if (next !== 'revisions' && revisions?.initialTab === 'audits') setRevisions(undefined);
     if (MODEL_NAV_KEYS.has(next)) {
       setModelsExpanded(true);
     }
@@ -147,8 +153,8 @@ export default function App() {
     window.history.replaceState(null, '', `${url.pathname}${url.search}${url.hash}`);
   };
 
-  const openRevisionsFor = (targetId: string) => {
-    setRevisionsModelFilter(targetId);
+  const openRevisionsFor = (targetId: string, tab: 'routes' | 'audits' = 'routes') => {
+    setRevisions({ initialRawModelId: targetId, initialTab: tab });
     handleSelectNav('revisions');
   };
 
@@ -333,7 +339,10 @@ export default function App() {
           {activeNav === 'workers' && (
             <ComputeWorkersPage onSessionExpired={() => setAdmin(null)} />
           )}
-          {activeNav === 'revisions' && <RevisionsPage initialRawModelId={revisionsModelFilter} />}
+          {activeNav === 'revisions' && <RevisionsPage {...revisions} />}
+          {activeNav === 'users' && (
+            <UsersPage onOpenRevisions={openRevisionsFor} onSessionExpired={() => setAdmin(null)} />
+          )}
           {activeNav === 'announcements' && (
             <AnnouncementsPage onSessionExpired={() => setAdmin(null)} />
           )}

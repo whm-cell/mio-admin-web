@@ -9,6 +9,9 @@ import type {
   AdminModelItem,
   AdminOneLinkSsoView,
   AdminPlatformDefaultItem,
+  AdminUserDetail,
+  AdminUserItem,
+  AdminUsersListResponse,
   Category,
   CompleteOneLinkPayload,
   CompleteOneLinkResponse,
@@ -86,6 +89,8 @@ interface ModelMutationInput {
 }
 
 export const CODE_LABELS: Record<string, string> = {
+  USER_NOT_FOUND: '用户不存在',
+  ACCOUNT_DELETED: '该账号已注销，无法修改或恢复',
   NOTIFICATIONS_UNAVAILABLE: '后端未启用系统通知服务或通知数据库暂不可用',
   ANNOUNCEMENT_NOT_FOUND: '未找到目标系统通知，可能已被删除',
   ANNOUNCEMENT_INPUT_INVALID:
@@ -194,6 +199,49 @@ export interface AnnouncementInput {
 }
 
 export const adminApi = {
+  listUsers: (
+    {
+      q,
+      status,
+      page,
+      pageSize = 20,
+    }: {
+      q?: string;
+      status?: AdminUserItem['status'];
+      page: number;
+      pageSize?: number;
+    } = { page: 1 },
+  ) => {
+    const search = new URLSearchParams();
+    const keyword = q?.trim();
+    if (keyword) search.set('q', keyword);
+    if (status) search.set('status', status);
+    search.set('page', String(page));
+    search.set('pageSize', String(pageSize));
+    return request<AdminUsersListResponse>(`/users?${search}`);
+  },
+
+  getUser: (userId: string) =>
+    request<{ user: AdminUserDetail }>(`/users/${encodeURIComponent(userId)}`),
+
+  renameUser: (userId: string, name: string) =>
+    request<{ user: AdminUserItem }>(`/users/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ name }),
+    }),
+
+  disableUser: (userId: string) =>
+    request<{ user: AdminUserItem; revokedSessions: number }>(
+      `/users/${encodeURIComponent(userId)}/disable`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+
+  enableUser: (userId: string) =>
+    request<{ user: AdminUserItem; revokedSessions: number }>(
+      `/users/${encodeURIComponent(userId)}/enable`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
+
   listAnnouncements: (page = 1, pageSize = 10) =>
     request<AdminAnnouncementsListResponse>(`/announcements?page=${page}&pageSize=${pageSize}`),
 
