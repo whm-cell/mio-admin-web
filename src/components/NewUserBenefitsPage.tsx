@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { adminApi, ApiClientError, CODE_LABELS } from '../api';
 import type { NewUserBenefitAccount } from '../types';
+import { NewUserTrialPreview } from './NewUserTrialPreview';
 
 const NATIONAL_PHONE = /^1[3-9]\d{9}$/;
 const claimedTime = new Intl.DateTimeFormat('sv-SE', {
@@ -273,12 +274,14 @@ export function NewUserBenefitsPage({ onSessionExpired }: { onSessionExpired: ()
 
   return (
     <div className="space-y-4 text-xs">
+      <NewUserTrialPreview />
       <ol className="grid gap-2 rounded-xl border border-slate-200 bg-white p-4 text-slate-700 sm:grid-cols-3">
         <li>1. 输入已绑定手机号</li>
         <li>2. 核对昵称和账号</li>
         <li>3. 确认已经领取</li>
       </ol>
       <form
+        aria-label="查询福利账号"
         className="flex flex-wrap items-end gap-2"
         onSubmit={(event) => {
           event.preventDefault();

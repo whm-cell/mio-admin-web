@@ -726,6 +726,26 @@ export const userAuthApi = {
       body: JSON.stringify({}),
     }),
 
+  signUpEmail: (input: { name: string; email: string; password: string }) =>
+    userRequest<unknown>('/api/auth/sign-up/email', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  signInEmail: (input: { email: string; password: string }) =>
+    userRequest<unknown>('/api/auth/sign-in/email', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  trialEligibility: () => userRequest<{ isNewUser?: unknown }>('/api/v1/me/trial-eligibility'),
+
+  dismissTrialReminder: () =>
+    userRequest<{ isNewUser?: unknown }>('/api/v1/me/trial-reminder/dismiss', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+
   sendPhoneLoginOtp: (phoneNumber: string) =>
     userRequest<{ status: boolean }>('/api/auth/phone-number/send-otp', {
       method: 'POST',

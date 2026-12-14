@@ -869,7 +869,7 @@ export interface AdminOneLinkSsoRuntime {
   authorizeOrigin: string | null;
   registerOrigin: string | null;
   callbackUrl: string | null;
-  tokenVerificationMode: 'payload_sub_unverified';
+  tokenVerificationMode: 'strict' | 'introspect' | 'local_unverified';
 }
 
 export interface AdminOneLinkSsoView {
@@ -917,18 +917,23 @@ export interface OneLinkPendingCandidate {
   candidateToken: string;
   onelinkSub: string;
   onelinkSubMasked: string;
+  readonly autoPhoneEligible?: boolean;
+  readonly phoneMasked?: string | null;
   clientId: string | null;
   expiresAt: string;
 }
 
 export type CompleteOneLinkPayload =
+  | { action: 'auto_phone'; candidateToken: string }
   | { action: 'create'; candidateToken: string }
   | { action: 'link_existing'; candidateToken: string; phoneNumber: string; code: string }
   | { action: 'bind_current'; candidateToken: string };
 
 export interface CompleteOneLinkResponse {
   status: boolean;
-  action: 'create' | 'link_existing' | 'bind_current';
+  action: CompleteOneLinkPayload['action'];
+  accountAction?: 'merged' | 'created' | 'bound_phone' | 'merge_blocked' | null;
+  phoneBound?: boolean;
   userId: string;
   alreadyBound?: boolean;
 }

@@ -1,15 +1,12 @@
 import {
-  Bell,
   Activity,
+  Bell,
   Blocks,
-  ChevronDown,
-  ChevronRight,
   CloudDownload,
   Cpu,
   Gift,
   History,
   KeyRound,
-  Layers,
   LogOut,
   PlusSquare,
   ShieldCheck,
@@ -18,6 +15,7 @@ import {
   UserCog,
   Users,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import type { ComponentProps } from 'react';
 import { adminApi } from './api';
@@ -55,62 +53,72 @@ export type NavKey =
 interface NavEntry {
   key: NavKey;
   label: string;
-  subtitle: string;
-  icon: typeof Layers;
+  title?: string;
+  icon: LucideIcon;
 }
 
-const MODEL_SUB_ITEMS: readonly NavEntry[] = [
-  { key: 'models-dynamic', label: '动态模型配置', subtitle: '', icon: Sparkles },
-  { key: 'models-onelink', label: '基础模型配置', subtitle: '', icon: CloudDownload },
-  { key: 'models-manual', label: '手动新增模型配置', subtitle: '', icon: PlusSquare },
-  { key: 'models-templates', label: '快捷配置模板', subtitle: '', icon: Blocks },
+interface NavGroup {
+  label: string;
+  items: readonly NavEntry[];
+}
+
+const MODEL_NAV_ITEMS: readonly NavEntry[] = [
+  { key: 'models-dynamic', label: '动态模型', icon: Sparkles },
+  { key: 'models-onelink', label: '基础模型', icon: CloudDownload },
+  { key: 'models-manual', label: '手动模型', icon: PlusSquare },
+  { key: 'models-templates', label: '快捷模板', icon: Blocks },
 ];
 
-const OTHER_NAV_ITEMS: readonly NavEntry[] = [
-  { key: 'users', label: '人员管理', subtitle: 'C 端用户查询、改名与账号启停', icon: Users },
-  { key: 'benefits', label: '新用户福利', subtitle: '按手机号核对并确认已经领取', icon: Gift },
-  { key: 'announcements', label: '系统通知', subtitle: '纯文本通知草稿、发布与撤回', icon: Bell },
+const NAV_GROUPS: readonly NavGroup[] = [
+  { label: '模型', items: MODEL_NAV_ITEMS },
   {
-    key: 'monitoring',
-    label: '运行与中间件监控',
-    subtitle: '生图/对话 + RabbitMQ & Redis 完整档',
-    icon: Activity,
+    label: '运营',
+    items: [
+      { key: 'users', label: '人员管理', icon: Users },
+      {
+        key: 'benefits',
+        label: '新用户福利',
+        title: '按手机号核对并确认已经领取',
+        icon: Gift,
+      },
+      { key: 'announcements', label: '系统通知', icon: Bell },
+    ],
   },
   {
-    key: 'workers',
-    label: '计算 Worker',
-    subtitle: 'Worker 实时并发槽位、占槽历史与动态调限',
-    icon: Cpu,
+    label: '运维',
+    items: [
+      { key: 'monitoring', label: '运行监控', icon: Activity },
+      { key: 'workers', label: '计算 Worker', icon: Cpu },
+      { key: 'revisions', label: '变更与回滚', icon: History },
+    ],
   },
   {
-    key: 'revisions',
-    label: '变更记录与回滚',
-    subtitle: '路由版本差异对比与全链路操作审计',
-    icon: History,
-  },
-  {
-    key: 'settings',
-    label: '全局配置',
-    subtitle: '登录认证、外部接入与运行限额',
-    icon: SlidersHorizontal,
-  },
-  {
-    key: 'onelink-sandbox',
-    label: '万联登录验证沙箱',
-    subtitle: 'C 端四路径同浏览器联调验证',
-    icon: KeyRound,
-  },
-  {
-    key: 'account',
-    label: '管理员账号',
-    subtitle: '修改用户名、密码与记住登录管理',
-    icon: UserCog,
+    label: '系统',
+    items: [
+      { key: 'settings', label: '全局配置', icon: SlidersHorizontal },
+      {
+        key: 'onelink-sandbox',
+        label: '万联验证沙箱',
+        title: '万联单点登录联调验证',
+        icon: KeyRound,
+      },
+    ],
   },
 ];
 
-const ALL_NAV_ITEMS: readonly NavEntry[] = [...MODEL_SUB_ITEMS, ...OTHER_NAV_ITEMS];
+const ACCOUNT_NAV_ITEM: NavEntry = {
+  key: 'account',
+  label: '管理员账号',
+  title: '管理员账号设置',
+  icon: UserCog,
+};
+
+const ALL_NAV_ITEMS: readonly NavEntry[] = [
+  ...NAV_GROUPS.flatMap((group) => group.items),
+  ACCOUNT_NAV_ITEM,
+];
 const NAV_KEYS = new Set<string>(ALL_NAV_ITEMS.map((item) => item.key));
-const MODEL_NAV_KEYS = new Set<string>(MODEL_SUB_ITEMS.map((item) => item.key));
+const MODEL_NAV_KEYS = new Set<string>(MODEL_NAV_ITEMS.map((item) => item.key));
 
 export function resolveInitialNav(search: string): NavKey {
   const params = new URLSearchParams(search);
@@ -130,7 +138,6 @@ export default function App() {
   const [activeNav, setActiveNav] = useState<NavKey>(() =>
     resolveInitialNav(window.location.search),
   );
-  const [modelsExpanded, setModelsExpanded] = useState(true);
   const [revisions, setRevisions] = useState<ComponentProps<typeof RevisionsPage>>();
   const [onelinkInitialSearch, setOnelinkInitialSearch] = useState('');
   const [manualInitialSearch, setManualInitialSearch] = useState('');
@@ -148,9 +155,6 @@ export default function App() {
   const handleSelectNav = (next: NavKey) => {
     setActiveNav(next);
     if (next !== 'revisions' && revisions?.initialTab === 'audits') setRevisions(undefined);
-    if (MODEL_NAV_KEYS.has(next)) {
-      setModelsExpanded(true);
-    }
     const url = new URL(window.location.href);
     url.searchParams.set('nav', next);
     url.searchParams.delete('onelink_result');
@@ -179,123 +183,87 @@ export default function App() {
     return <LoginPage onAuthenticated={(next) => setAdmin(next)} />;
   }
 
-  const currentNav = ALL_NAV_ITEMS.find((n) => n.key === activeNav) ?? MODEL_SUB_ITEMS[0]!;
+  const currentNav = ALL_NAV_ITEMS.find((n) => n.key === activeNav) ?? MODEL_NAV_ITEMS[0]!;
   const isModelSectionActive = MODEL_NAV_KEYS.has(activeNav);
+  const isAccountActive = activeNav === 'account';
 
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col lg:flex-row">
-      <aside className="w-full lg:w-64 bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col justify-between shrink-0">
-        <div className="p-4 space-y-5">
-          <div className="flex items-center gap-2.5 px-2 pt-1">
-            <div className="h-9 w-9 rounded-xl bg-indigo-600 text-white flex items-center justify-center shadow-2xs">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="text-sm font-semibold text-slate-900">Mio Admin</div>
-              <div className="text-[11px] text-slate-500">动态治理与全栈监控</div>
-            </div>
+      <aside className="w-full lg:w-56 lg:sticky lg:top-0 lg:h-dvh bg-white border-b lg:border-b-0 lg:border-r border-slate-200 flex flex-col shrink-0">
+        <div className="px-4 py-3 border-b border-slate-100 flex items-center gap-2.5 shrink-0">
+          <div className="h-7 w-7 rounded-lg bg-indigo-600 text-white flex items-center justify-center">
+            <ShieldCheck className="h-4 w-4" aria-hidden="true" />
           </div>
-
-          <nav className="space-y-1">
-            {/* Top-level Model Management Group */}
-            <div className="space-y-1">
-              <button
-                type="button"
-                aria-expanded={modelsExpanded}
-                onClick={() => setModelsExpanded((prev) => !prev)}
-                className={`w-full text-left px-3 py-2.5 rounded-xl flex items-center justify-between gap-2 transition cursor-pointer ${
-                  isModelSectionActive
-                    ? 'bg-slate-100/90 text-slate-900'
-                    : 'text-slate-700 hover:bg-slate-50'
-                }`}
-              >
-                <span className="flex items-center gap-3 min-w-0">
-                  <Layers
-                    className={`h-4 w-4 shrink-0 ${
-                      isModelSectionActive ? 'text-indigo-600' : 'text-slate-400'
-                    }`}
-                  />
-                  <span className="text-xs font-semibold">模型管理</span>
-                </span>
-                {modelsExpanded ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-slate-400 shrink-0" />
-                )}
-              </button>
-
-              {modelsExpanded && (
-                <div className="pl-3 space-y-0.5 border-l border-slate-200 ml-4">
-                  {MODEL_SUB_ITEMS.map((item) => {
-                    const Icon = item.icon;
-                    const active = item.key === activeNav;
-                    return (
-                      <button
-                        key={item.key}
-                        type="button"
-                        onClick={() => handleSelectNav(item.key)}
-                        className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center gap-2.5 transition cursor-pointer ${
-                          active
-                            ? 'bg-indigo-50 text-indigo-900 border border-indigo-200/70'
-                            : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
-                        }`}
-                      >
-                        <Icon
-                          className={`h-3.5 w-3.5 shrink-0 ${
-                            active ? 'text-indigo-600' : 'text-slate-400'
-                          }`}
-                        />
-                        <span className="text-xs font-medium truncate">{item.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {OTHER_NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = item.key === activeNav;
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => handleSelectNav(item.key)}
-                  className={`w-full text-left px-3 py-2.5 rounded-xl flex items-start gap-3 transition cursor-pointer ${
-                    active
-                      ? 'bg-indigo-50 text-indigo-900 border border-indigo-200/70'
-                      : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 border border-transparent'
-                  }`}
-                >
-                  <Icon
-                    className={`h-4 w-4 mt-0.5 shrink-0 ${
-                      active ? 'text-indigo-600' : 'text-slate-400'
-                    }`}
-                  />
-                  <div>
-                    <div className="text-xs font-semibold">{item.label}</div>
-                    <div className="text-[11px] text-slate-500 mt-0.5">{item.subtitle}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </nav>
+          <span className="text-sm font-semibold text-slate-900 truncate">Mio Admin</span>
         </div>
 
-        <div className="p-4 border-t border-slate-100 flex items-center justify-between gap-2">
-          <div className="min-w-0">
-            <div className="text-xs font-mono font-semibold text-slate-900 truncate">
-              {admin.username}
+        <nav aria-label="主导航" className="flex-1 overflow-y-auto px-3 py-3 space-y-4">
+          {NAV_GROUPS.map((group) => (
+            <div key={group.label}>
+              <div className="px-2.5 mb-1 text-[11px] font-medium text-slate-400">
+                {group.label}
+              </div>
+              <div className="space-y-0.5">
+                {group.items.map((item) => {
+                  const Icon = item.icon;
+                  const active = item.key === activeNav;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      title={item.title}
+                      aria-current={active ? 'page' : undefined}
+                      onClick={() => handleSelectNav(item.key)}
+                      className={`w-full text-left px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-xs transition cursor-pointer ${
+                        active
+                          ? 'bg-indigo-50 text-indigo-700 font-medium'
+                          : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900 font-normal'
+                      }`}
+                    >
+                      <Icon
+                        aria-hidden="true"
+                        className={`h-4 w-4 shrink-0 ${
+                          active ? 'text-indigo-600' : 'text-slate-400'
+                        }`}
+                      />
+                      <span className="truncate">{item.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-            <div className="text-[11px] text-slate-500">超级管理员会话</div>
-          </div>
+          ))}
+        </nav>
+
+        <div className="p-2.5 border-t border-slate-100 flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            aria-label={ACCOUNT_NAV_ITEM.label}
+            aria-current={isAccountActive ? 'page' : undefined}
+            title={ACCOUNT_NAV_ITEM.title}
+            onClick={() => handleSelectNav('account')}
+            className={`flex-1 min-w-0 px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left transition cursor-pointer ${
+              isAccountActive
+                ? 'bg-indigo-50 text-indigo-700'
+                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+            }`}
+          >
+            <UserCog
+              aria-hidden="true"
+              className={`h-4 w-4 shrink-0 ${
+                isAccountActive ? 'text-indigo-600' : 'text-slate-400'
+              }`}
+            />
+            <span className="text-xs font-mono font-medium truncate">{admin.username}</span>
+          </button>
           <button
             type="button"
             onClick={handleLogout}
-            className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+            className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 transition cursor-pointer shrink-0"
+            aria-label="退出登录"
             title="退出登录"
           >
-            <LogOut className="h-4 w-4" />
+            <LogOut className="h-4 w-4" aria-hidden="true" />
           </button>
         </div>
       </aside>

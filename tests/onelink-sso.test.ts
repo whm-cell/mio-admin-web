@@ -1,6 +1,7 @@
 import { HookFrame, allElements, button, element, fire, textContent } from './componentHarness';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OneLinkAuthSandboxPage } from '../src/components/OneLinkAuthSandboxPage';
 import { resolveInitialNav } from '../src/App';
 import { ApiClientError, CODE_LABELS, adminApi, userAuthApi } from '../src/api';
 import {
@@ -55,7 +56,7 @@ function makeSampleSsoView(overrides: Partial<AdminOneLinkSsoView> = {}): AdminO
       authorizeOrigin: 'https://sso.example.test',
       registerOrigin: 'https://register.example.test',
       callbackUrl: 'https://app.example.test/api/auth/callback/onelink',
-      tokenVerificationMode: 'payload_sub_unverified',
+      tokenVerificationMode: 'local_unverified',
       ...(overrides.runtime ?? {}),
     },
   };
@@ -382,6 +383,24 @@ describe('万联单点登录配置', () => {
     );
     return view;
   }
+
+  it.each([
+    ['strict', '严格关闭保护'],
+    ['introspect', '在线验真'],
+    ['local_unverified', '本地未验签'],
+  ] as const)('显示 %s 对应的验真详情和告警', async (mode, label) => {
+    const initial = makeSampleSsoView();
+    initial.runtime.tokenVerificationMode = mode;
+    const view = await open(initial);
+    expect(textContent(view()).includes('联调风险')).toBe(mode === 'local_unverified');
+    expect(textContent(view()).includes('拒绝所有令牌')).toBe(mode === 'strict');
+    const descriptions = String(toggle(view()).props['aria-describedby']);
+    expect(descriptions.includes('onelink-sso-risk')).toBe(mode === 'local_unverified');
+    expect(descriptions.includes('onelink-sso-strict')).toBe(mode === 'strict');
+    fire(button(view(), '详情 ▾'), 'onClick');
+    const info = element(view(), (node) => node.type === 'dl');
+    expect(textContent(info)).toContain(label + '（' + mode + '）');
+  });
 
   it('详情默认收起，未配置时外露阻断和联调风险，禁止切换和注册', async () => {
     const initial = makeSampleSsoView();
@@ -762,5 +781,62 @@ describe('OneLinkAuthSandboxPage & App routing helpers', () => {
       loading: false,
       error: CODE_LABELS.AUTH_UNAVAILABLE,
     });
+  });
+});
+
+describe('OneLink 沙箱手机号自动完成', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+  const label = '按已验证手机号自动完成（138****8000）';
+  async function open(intent: 'login' | 'bind', autoPhoneEligible: boolean) {
+    vi.stubGlobal('window', { location: { search: '' } });
+    vi.spyOn(userAuthApi, 'me').mockRejectedValue(
+      new ApiClientError(401, 'UNAUTHORIZED', '未登录'),
+    );
+    vi.spyOn(userAuthApi, 'getOneLinkPending').mockResolvedValue({
+      status: 'candidate_ready',
+      intent,
+      candidateToken: 'candidate',
+      onelinkSub: 'subject',
+      onelinkSubMasked: '***ct',
+      clientId: 'tenant',
+      expiresAt: '2026-12-14T10:00:00Z',
+      autoPhoneEligible,
+      phoneMasked: '138****8000',
+    });
+    const frame = new HookFrame();
+    const view = () => frame.render(OneLinkAuthSandboxPage);
+    await vi.waitFor(() => expect(textContent(view())).toContain('subject'));
+    return view;
+  }
+  it.each([
+    ['login', false],
+    ['bind', true],
+  ] as const)('仅合格的登录候选显示操作，%s / %s', async (intent, eligible) => {
+    const view = await open(intent, eligible);
+    expect(textContent(view())).not.toContain('按已验证手机号自动完成');
+  });
+  it('显示脱敏手机号，只提交候选令牌，保留冲突后的手动操作并展示登录结果', async () => {
+    const complete = vi
+      .spyOn(userAuthApi, 'completeOneLink')
+      .mockRejectedValueOnce(new ApiClientError(409, 'ONELINK_ACCOUNT_MERGE_BLOCKED', 'conflict'))
+      .mockResolvedValueOnce({
+        status: true,
+        action: 'auto_phone',
+        userId: 'current',
+        accountAction: 'merge_blocked',
+        phoneBound: false,
+      });
+    const view = await open('login', true);
+    expect(complete).not.toHaveBeenCalled();
+    fire(button(view(), label), 'onClick');
+    await vi.waitFor(() => expect(textContent(view())).toContain('该手机号无法自动关联'));
+    expect(complete).toHaveBeenCalledWith({ action: 'auto_phone', candidateToken: 'candidate' });
+    expect(button(view(), '创建新账号并登录').props.disabled).toBe(false);
+    expect(textContent(view())).toContain('绑定已有 Mio 账号');
+    fire(button(view(), label), 'onClick');
+    await vi.waitFor(() => expect(textContent(view())).toContain('已登录原账号，未补绑手机号'));
   });
 });

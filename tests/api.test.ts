@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiClientError, adminApi } from '../src/api';
+import { ApiClientError, adminApi, userAuthApi } from '../src/api';
 import { parseSubjectImageConcurrency } from '../src/components/DramaSettingsCard';
 import type {
   AdminDynamicSceneView,
@@ -974,6 +974,51 @@ describe('adminApi', () => {
       code: 'TRIAL_NOT_CLAIMABLE',
       message: '该账号不是新用户且没有领取记录，不能补记',
     });
+  });
+});
+
+describe('userAuthApi trial preview', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('registers, signs in, reads eligibility and dismisses with an empty body', async () => {
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockImplementation(async () => jsonResponse({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+    await userAuthApi.signUpEmail({
+      name: '试用用户',
+      email: 'trial@example.test',
+      password: 'preview-password-42',
+    });
+    await userAuthApi.signInEmail({
+      email: 'trial@example.test',
+      password: 'preview-password-42',
+    });
+    fetchMock.mockImplementationOnce(async () => jsonResponse({ isNewUser: true }));
+    await expect(userAuthApi.trialEligibility()).resolves.toEqual({ isNewUser: true });
+    fetchMock.mockImplementationOnce(async () => jsonResponse({ isNewUser: false }));
+    await expect(userAuthApi.dismissTrialReminder()).resolves.toEqual({ isNewUser: false });
+    expect(
+      fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body]),
+    ).toEqual([
+      [
+        '/api/auth/sign-up/email',
+        'POST',
+        JSON.stringify({
+          name: '试用用户',
+          email: 'trial@example.test',
+          password: 'preview-password-42',
+        }),
+      ],
+      [
+        '/api/auth/sign-in/email',
+        'POST',
+        JSON.stringify({ email: 'trial@example.test', password: 'preview-password-42' }),
+      ],
+      ['/api/v1/me/trial-eligibility', 'GET', undefined],
+      ['/api/v1/me/trial-reminder/dismiss', 'POST', '{}'],
+    ]);
+    for (const [, init] of fetchMock.mock.calls) expect(init?.credentials).toBe('include');
   });
 });
 

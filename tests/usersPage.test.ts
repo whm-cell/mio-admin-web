@@ -502,8 +502,9 @@ describe('UsersPage', () => {
     const tree = render();
     expect(textContent(element(tree, (node) => node.type === 'h1'))).toBe('人员管理');
     const nav = textContent(element(tree, (node) => node.type === 'nav'));
-    expect(nav.indexOf('人员管理')).toBeGreaterThan(nav.indexOf('模型管理'));
+    expect(nav.indexOf('人员管理')).toBeGreaterThan(nav.indexOf('模型'));
     expect(nav.indexOf('人员管理')).toBeLessThan(nav.indexOf('系统通知'));
+    expect(nav).not.toContain('管理员账号');
     await flush();
     fire(button(menu(render), '查看操作审计'), 'onClick');
     render();
@@ -522,9 +523,19 @@ describe('UsersPage', () => {
     };
     navigate('人员管理');
     await flush();
-    navigate('变更记录与回滚');
+    navigate('变更与回滚');
     await flush();
     expect(revisions).toHaveBeenLastCalledWith(undefined, 80);
     expect(textContent(render())).toContain('暂无路由修订记录');
+    fire(
+      element(
+        render(),
+        (node) => node.type === 'button' && node.props['aria-label'] === '管理员账号',
+      ),
+      'onClick',
+    );
+    render();
+    expect(replaceState).toHaveBeenLastCalledWith(null, '', '/?nav=account');
+    expect(textContent(element(render(), (node) => node.type === 'h1'))).toBe('管理员账号');
   });
 });

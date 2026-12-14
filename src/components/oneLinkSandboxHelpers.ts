@@ -45,7 +45,7 @@ const CALLBACK_BANNERS: Record<string, readonly [SandboxBannerTone, string, stri
   choose_account: [
     'info',
     '请选择账号处理方式（choose_account）',
-    '在下方选择「创建新账号」或「绑定已有 Mio 账号」。',
+    '请按下方提示完成登录。符合条件时，可按已验证手机号自动完成。',
   ],
   confirm_bind: [
     'info',

@@ -1,8 +1,8 @@
 import { createElement } from 'react';
 import type { ReactNode } from 'react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { HookFrame, button, element, fire, textContent } from './componentHarness';
-import { adminApi, ApiClientError } from '../src/api';
+import { adminApi, ApiClientError, userAuthApi } from '../src/api';
 import { NewUserBenefitsPage } from '../src/components/NewUserBenefitsPage';
 import type { NewUserBenefitAccount } from '../src/types';
 
@@ -40,13 +40,18 @@ function input(tree: ReactNode, value: string) {
 
 function search(tree: ReactNode) {
   fire(
-    element(tree, (node) => node.type === 'form'),
+    element(tree, (node) => node.type === 'form' && node.props['aria-label'] === '查询福利账号'),
     'onSubmit',
     { preventDefault() {} },
   );
 }
 
 describe('NewUserBenefitsPage', () => {
+  beforeEach(() => {
+    vi.spyOn(userAuthApi, 'me').mockRejectedValue(
+      new ApiClientError(401, 'UNAUTHORIZED', '当前未登录或会话已失效，请先登录'),
+    );
+  });
   afterEach(() => vi.restoreAllMocks());
 
   it('rejects an invalid phone before calling the API', () => {
