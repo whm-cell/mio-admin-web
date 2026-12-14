@@ -53,6 +53,55 @@ describe('adminApi', () => {
     }
   });
 
+  it('sends only the requested trial change and keeps the original claim on a 409', async () => {
+    const claim = {
+      claimedAt: '2026-06-01T02:03:04.000Z',
+      claimedByAdminId: 'admin1',
+      claimedByAdminName: '经办甲',
+      claimedPhoneNumber: '+8613800000021',
+    };
+    const flags = { isNewUser: true, reminderDismissed: true };
+    const eligible = {
+      user: { phoneNumberVerified: true, trial: { ...flags, status: 'eligible', claim: null } },
+    };
+    const claimed = {
+      user: { phoneNumberVerified: true, trial: { ...flags, status: 'claimed', claim } },
+    };
+    const error = { code: 'TRIAL_ALREADY_CLAIMED', message: 'Already claimed', requestId: 'r1' };
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(jsonResponse(eligible))
+      .mockResolvedValueOnce(jsonResponse(claimed))
+      .mockResolvedValueOnce(jsonResponse({ error, claim }, 409))
+      .mockResolvedValueOnce(jsonResponse({ error }, 409));
+    vi.stubGlobal('fetch', fetchMock);
+    const phoneNumber = '13800000021';
+    const path = '/api/v1/admin/users/a%2Fb';
+    await expect(adminApi.setUserTrialFlag('a/b', true)).resolves.toEqual(eligible);
+    await expect(adminApi.claimUserTrial('a/b', phoneNumber)).resolves.toEqual(claimed);
+    await expect(adminApi.claimUserTrial('a/b', phoneNumber)).rejects.toMatchObject({
+      status: 409,
+      code: error.code,
+      message: '该账号已登记领取，不能重复登记或修改标记',
+      claim,
+    });
+    await expect(adminApi.setUserTrialFlag('a/b', false)).rejects.toMatchObject({
+      status: 409,
+      code: error.code,
+      claim: undefined,
+    });
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
+      [`${path}/trial-flag`, 'PATCH', JSON.stringify({ isNewUser: true })],
+      [`${path}/trial-claim`, 'POST', JSON.stringify({ phoneNumber })],
+      [`${path}/trial-claim`, 'POST', JSON.stringify({ phoneNumber })],
+      [`${path}/trial-flag`, 'PATCH', JSON.stringify({ isNewUser: false })],
+    ]);
+    for (const [, init] of fetchMock.mock.calls) {
+      expect(init?.credentials).toBe('include');
+      expect(new Headers(init?.headers).get('Content-Type')).toBe('application/json');
+    }
+  });
+
   it.each([
     ['USER_NOT_FOUND', '用户不存在', 404],
     ['ACCOUNT_DELETED', '该账号已注销，无法修改或恢复', 409],

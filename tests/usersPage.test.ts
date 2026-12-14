@@ -28,6 +28,27 @@ const user: AdminUserItem = {
 const disabled: AdminUserItem = { ...user, status: 'disabled' };
 const deleted: AdminUserItem = { ...user, status: 'deleted' };
 const unavailable = new ApiClientError(503, 'ADMIN_UNAVAILABLE', '管理服务暂不可用，请稍后重试');
+const eligible: AdminUserDetail = {
+  ...user,
+  phoneNumberVerified: true,
+  trial: { isNewUser: true, reminderDismissed: true, status: 'eligible', claim: null },
+  wechatNickname: '舟舟',
+  activeSessionCount: 2,
+  lastSessionAt: new Date(2026, 4, 4, 1, 2).toISOString(),
+  disabledAt: null,
+  deletedAt: null,
+  updatedAt: new Date(2026, 4, 2, 2, 3).toISOString(),
+};
+const firstClaim = {
+  claimedAt: new Date(2026, 4, 5, 9, 30, 12).toISOString(),
+  claimedByAdminId: 'admin-1',
+  claimedByAdminName: '客服甲',
+  claimedPhoneNumber: '+8613800000021',
+};
+const claimed: AdminUserDetail = {
+  ...eligible,
+  trial: { ...eligible.trial, status: 'claimed', claim: firstClaim },
+};
 
 function list(...items: AdminUserItem[]): AdminUsersListResponse {
   return { items, total: items.length, page: 1, pageSize: 20, hasMore: false };
@@ -269,7 +290,7 @@ describe('UsersPage', () => {
       allElements(actions)
         .filter((node) => node.props.role === 'menuitem')
         .map(textContent),
-    ).toEqual(['查看详情', '查看操作审计', '复制用户 ID', '禁用账号']);
+    ).toEqual(['查看详情', '新用户试用', '查看操作审计', '复制用户 ID', '禁用账号']);
     fire(button(actions, '禁用账号'), 'onClick');
     const confirm = dialog(render(), 'user-edit-title');
     expect(textContent(confirm)).toContain(user.name);
@@ -332,15 +353,7 @@ describe('UsersPage', () => {
   it('loads the detailed identity and session fields only in the drawer and handles Escape', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
     vi.stubGlobal('navigator', { clipboard: { writeText } });
-    const info: AdminUserDetail = {
-      ...user,
-      wechatNickname: '舟舟',
-      activeSessionCount: 2,
-      lastSessionAt: new Date(2026, 4, 4, 1, 2).toISOString(),
-      disabledAt: null,
-      deletedAt: null,
-      updatedAt: new Date(2026, 4, 2, 2, 3).toISOString(),
-    };
+    const info = eligible;
     const get = vi.spyOn(adminApi, 'getUser').mockResolvedValue({ user: info });
     const { render } = await loaded(user);
     expect(get).not.toHaveBeenCalled();
@@ -361,6 +374,9 @@ describe('UsersPage', () => {
       '微信昵称',
       '登录方式',
       '状态',
+      '试用资格',
+      '新用户标记',
+      '提醒偏好',
       '活跃会话数',
       '最近会话时间',
       '注册时间',
@@ -378,6 +394,9 @@ describe('UsersPage', () => {
       '舟舟',
       '手机 · 邮箱 · 微信 · 万联',
       '正常',
+      '可领取',
+      '开',
+      '已关闭提醒',
       '2',
       '2026-05-04 01:02',
       '2026-05-01 12:34',
@@ -537,5 +556,272 @@ describe('UsersPage', () => {
     render();
     expect(replaceState).toHaveBeenLastCalledWith(null, '', '/?nav=account');
     expect(textContent(element(render(), (node) => node.type === 'h1'))).toBe('管理员账号');
+  });
+});
+
+describe('新用户试用', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  async function openTrial(detail: AdminUserDetail = eligible) {
+    const get = vi.spyOn(adminApi, 'getUser').mockResolvedValue({ user: detail });
+    const page = await loaded(user);
+    fire(button(menu(page.render), '新用户试用'), 'onClick');
+    const modal = () => dialog(page.render(), 'user-trial-title');
+    modal();
+    await flush();
+    return { ...page, modal, get };
+  }
+
+  function confirmClaim(modal: () => ReactNode, phone = '13800000021') {
+    change(modal(), 'trial-phone', phone);
+    fire(button(modal(), '登记已领取'), 'onClick');
+    expect(textContent(modal())).toContain(`${user.name}（${user.userId}）与手机号 ${phone}`);
+    fire(button(modal(), '确认登记'), 'onClick');
+  }
+
+  function expectReadOnly(tree: ReactNode) {
+    expect(allElements(tree).some((node) => node.type === 'input')).toBe(false);
+    expect(textContent(tree)).not.toMatch(/纠正新用户标记|登记已领取|确认登记/);
+  }
+
+  function expectClaim(tree: ReactNode) {
+    expectReadOnly(tree);
+    expect(textContent(tree)).toContain('试用资格已领取');
+    expect(textContent(tree)).toContain('首次领取时间2026-05-05 09:30:12');
+    expect(textContent(tree)).toContain('经办管理员客服甲');
+    expect(textContent(tree)).toContain('核验手机号+8613800000021');
+  }
+
+  it('每次打开现查，503 明报并可重试，领后换号不改变首次记录及只读抽屉', async () => {
+    const get = vi
+      .spyOn(adminApi, 'getUser')
+      .mockRejectedValueOnce(unavailable)
+      .mockResolvedValueOnce({ user: { ...eligible, name: '新昵称' } })
+      .mockResolvedValue({ user: { ...claimed, phoneNumber: '+8613900000000' } });
+    const { render } = await loaded(user);
+    const modal = () => dialog(render(), 'user-trial-title');
+    expect(get).not.toHaveBeenCalled();
+    fire(button(menu(render), '新用户试用'), 'onClick');
+    expect(textContent(modal())).toContain('正在读取');
+    await flush();
+    expect(textContent(modal())).toContain(unavailable.message);
+    expect(textContent(modal())).not.toContain('无资格');
+    expectReadOnly(modal());
+    fire(button(modal(), '重试'), 'onClick');
+    modal();
+    await flush();
+    expect(textContent(modal())).toContain('昵称新昵称');
+    expect(textContent(modal())).toContain('展示 IDM10126');
+    expect(textContent(modal())).toContain('当前手机号+8613800000021（已验证）');
+    expect(textContent(modal())).not.toContain('首次领取时间');
+    fire(button(modal(), '关闭'), 'onClick');
+    render();
+    fire(button(menu(render), '新用户试用'), 'onClick');
+    modal();
+    await flush();
+    expectClaim(modal());
+    expect(textContent(modal())).toContain('当前手机号+8613900000000');
+    cancelDialog(modal());
+    render();
+    fire(button(menu(render), '查看详情'), 'onClick');
+    render();
+    await flush();
+    expectClaim(dialog(render(), 'user-detail-title'));
+    expect(get.mock.calls).toEqual(Array(4).fill([user.userId]));
+  });
+
+  it.each([
+    [null, '未绑定'],
+    [user.phoneNumber, '未验证'],
+  ])('%s 不能登记，但可双向纠正标记，关闭提醒的偏好始终不变', async (phoneNumber, state) => {
+    const detail = { ...eligible, phoneNumber, phoneNumberVerified: false };
+    const { modal } = await openTrial(detail);
+    const setFlag = vi
+      .spyOn(adminApi, 'setUserTrialFlag')
+      .mockResolvedValueOnce({
+        user: {
+          ...detail,
+          trial: { ...detail.trial, status: 'ineligible', isNewUser: false, claim: null },
+        },
+      })
+      .mockResolvedValueOnce({ user: detail });
+    expect(textContent(modal())).toContain(state);
+    expect(textContent(modal())).toContain('需用户先完成手机号绑定并验证');
+    expect(textContent(modal())).not.toContain('登记已领取');
+    fire(button(modal(), '关闭标记'), 'onClick');
+    expect(textContent(modal())).toContain('关闭将取消资格');
+    fire(button(modal(), '取消'), 'onClick');
+    expect(setFlag).not.toHaveBeenCalled();
+    fire(button(modal(), '关闭标记'), 'onClick');
+    fire(button(modal(), '确认关闭'), 'onClick');
+    await flush();
+    expect(textContent(modal())).toContain('试用资格无资格新用户标记关提醒偏好已关闭提醒');
+    expect(textContent(modal())).not.toContain('登记已领取');
+    fire(button(modal(), '开启标记'), 'onClick');
+    expect(textContent(modal())).toContain('开启将授予资格');
+    expect(setFlag).toHaveBeenCalledOnce();
+    fire(button(modal(), '确认开启'), 'onClick');
+    await flush();
+    expect(setFlag.mock.calls).toEqual([
+      [user.userId, false],
+      [user.userId, true],
+    ]);
+    expect(textContent(modal())).toContain('试用资格可领取新用户标记开提醒偏好已关闭提醒');
+  });
+
+  it('关闭提醒仍可登记，必须手输 11 位大陆号并二次核对，双击仅发一次', async () => {
+    const { modal } = await openTrial();
+    const claim = vi.spyOn(adminApi, 'claimUserTrial').mockResolvedValue({ user: claimed });
+    expect(element(modal(), (node) => node.type === 'input').props.value).toBe('');
+    for (const invalid of [
+      '',
+      '12800000000',
+      '1380000002',
+      '138000000211',
+      '+8613800000021',
+      '1380000002a',
+    ]) {
+      change(modal(), 'trial-phone', invalid);
+      expect(button(modal(), '登记已领取').props.disabled).toBe(true);
+    }
+    change(modal(), 'trial-phone', '13800000021');
+    fire(button(modal(), '登记已领取'), 'onClick');
+    expect(textContent(modal())).toContain(`${user.name}（${user.userId}）与手机号 13800000021`);
+    expect(claim).not.toHaveBeenCalled();
+    const submit = button(modal(), '确认登记');
+    fire(submit, 'onClick');
+    fire(submit, 'onClick');
+    cancelDialog(modal());
+    expect(button(modal(), '关闭').props.disabled).toBe(true);
+    await flush();
+    expect(claim).toHaveBeenCalledExactlyOnceWith(user.userId, '13800000021');
+    expectClaim(modal());
+    expect(textContent(modal())).toContain('提醒偏好已关闭提醒');
+    expect(textContent(modal())).not.toContain('该账号已于');
+  });
+
+  it('并发登记的 409 立即展示回执，不补发请求或宣称成功', async () => {
+    const { modal, get } = await openTrial();
+    vi.spyOn(adminApi, 'claimUserTrial').mockRejectedValue(
+      new ApiClientError(409, 'TRIAL_ALREADY_CLAIMED', 'Already claimed', firstClaim),
+    );
+    confirmClaim(modal);
+    await flush();
+    expectClaim(modal());
+    const alert = element(modal(), (node) => node.props.role === 'alert');
+    expect(textContent(alert)).toBe('该账号已于 2026-05-05 09:30:12 由 客服甲 登记领取');
+    expect(textContent(modal())).not.toContain('成功');
+    expect(get).toHaveBeenCalledOnce();
+  });
+
+  it('改标冲突无回执时立即重查，重查失败不复用旧状态，重试后展示首次记录', async () => {
+    const { modal, get } = await openTrial();
+    get.mockRejectedValueOnce(unavailable).mockResolvedValueOnce({ user: claimed });
+    vi.spyOn(adminApi, 'setUserTrialFlag').mockRejectedValue(
+      new ApiClientError(409, 'TRIAL_ALREADY_CLAIMED', 'Already claimed'),
+    );
+    fire(button(modal(), '关闭标记'), 'onClick');
+    fire(button(modal(), '确认关闭'), 'onClick');
+    await flush();
+    expectReadOnly(modal());
+    expect(get).toHaveBeenCalledTimes(2);
+    await flush();
+    expect(textContent(modal())).toContain(unavailable.message);
+    expect(textContent(modal())).not.toContain('无资格');
+    fire(button(modal(), '重试'), 'onClick');
+    modal();
+    await flush();
+    expectClaim(modal());
+    expect(textContent(modal())).toContain('该账号已于 2026-05-05 09:30:12 由 客服甲 登记领取');
+  });
+
+  it('核号冲突先移除旧卡片，刷新后按新号重新核对', async () => {
+    const { modal, get } = await openTrial();
+    const updated = { ...eligible, phoneNumber: '+8613900000000' };
+    get.mockResolvedValueOnce({ user: updated });
+    const claim = vi
+      .spyOn(adminApi, 'claimUserTrial')
+      .mockRejectedValueOnce(new ApiClientError(409, 'TRIAL_PHONE_MISMATCH', 'Mismatch'))
+      .mockResolvedValueOnce({
+        user: {
+          ...updated,
+          trial: {
+            ...eligible.trial,
+            status: 'claimed',
+            claim: { ...firstClaim, claimedPhoneNumber: updated.phoneNumber },
+          },
+        },
+      });
+    confirmClaim(modal);
+    await flush();
+    expect(textContent(modal())).toContain('手机号与账号当前已验证的号码不符');
+    expect(textContent(modal())).not.toContain('13800000021');
+    expect(get).toHaveBeenCalledTimes(2);
+    await flush();
+    expect(textContent(modal())).toContain(updated.phoneNumber);
+    expect(element(modal(), (node) => node.type === 'input').props.value).toBe('');
+    confirmClaim(modal, '13900000000');
+    await flush();
+    expect(claim.mock.calls).toEqual([
+      [user.userId, '13800000021'],
+      [user.userId, '13900000000'],
+    ]);
+    expectReadOnly(modal());
+    expect(textContent(modal())).toContain('核验手机号+8613900000000');
+    expect(textContent(modal())).not.toContain('不符');
+  });
+
+  it.each([
+    ['TRIAL_NOT_ELIGIBLE', 'active', '已无试用资格', '试用资格无资格'],
+    ['ACCOUNT_DISABLED', 'disabled', '已禁用', '账号已禁用，仅可查看'],
+    ['ACCOUNT_DELETED', 'deleted', '已注销', '账号已注销，仅可查看'],
+  ] as const)('%s 明报并重查，禁止按旧状态继续登记', async (code, status, error, expected) => {
+    const { modal, get } = await openTrial();
+    get.mockResolvedValueOnce({
+      user: {
+        ...eligible,
+        status,
+        trial:
+          status === 'active'
+            ? { status: 'ineligible', claim: null, isNewUser: false, reminderDismissed: false }
+            : eligible.trial,
+      },
+    });
+    vi.spyOn(adminApi, 'claimUserTrial').mockRejectedValue(new ApiClientError(409, code, code));
+    confirmClaim(modal);
+    await flush();
+    expectReadOnly(modal());
+    expect(get).toHaveBeenCalledTimes(2);
+    await flush();
+    expect(textContent(element(modal(), (node) => node.props.role === 'alert'))).toContain(error);
+    expect(textContent(modal())).toContain(expected);
+    if (status === 'active') {
+      expect(textContent(modal())).toContain('开启标记');
+      expect(textContent(modal())).not.toContain('登记已领取');
+    } else expectReadOnly(modal());
+  });
+
+  it('读写 401 都交回会话处理，写入 503 不改变领取状态', async () => {
+    const expired = new ApiClientError(401, 'ADMIN_UNAUTHORIZED', 'Expired');
+    const { modal, get, render, onSessionExpired } = await openTrial();
+    vi.spyOn(adminApi, 'claimUserTrial')
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(expired);
+    confirmClaim(modal);
+    await flush();
+    expect(textContent(modal())).toContain(unavailable.message);
+    expect(textContent(modal())).toContain('试用资格可领取');
+    confirmClaim(modal);
+    await flush();
+    expect(onSessionExpired).toHaveBeenCalledOnce();
+    cancelDialog(modal());
+    render();
+    get.mockRejectedValueOnce(expired);
+    fire(button(menu(render), '新用户试用'), 'onClick');
+    modal();
+    await flush();
+    expect(onSessionExpired).toHaveBeenCalledTimes(2);
   });
 });
