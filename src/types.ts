@@ -26,6 +26,20 @@ export interface AdminUsersListResponse {
   hasMore: boolean;
 }
 
+export interface NewUserBenefitActor {
+  userId: string;
+  nickname: string;
+}
+
+export interface NewUserBenefitAccount {
+  userId: string;
+  nickname: string;
+  phone: string | null;
+  isNewUser: boolean;
+  claimedAt: string | null;
+  claimedBy: NewUserBenefitActor | null;
+}
+
 export type AnnouncementStatus = 'draft' | 'published';
 
 export interface AdminAnnouncement {

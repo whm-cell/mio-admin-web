@@ -32,6 +32,7 @@ import type {
   GlobalSettingsResponse,
   MaterialAuthSettings,
   MaterialAuthSettingsUpdate,
+  NewUserBenefitAccount,
   ModelOriginSource,
   MonitoringData,
   MonitoringWindow,
@@ -159,6 +160,10 @@ export const CODE_LABELS: Record<string, string> = {
   SMS_UNAVAILABLE: '短信验证码服务当前未配置或已关闭',
   SMS_RATE_LIMITED: '验证码发送过于频繁，请稍后再试',
   UNAUTHORIZED: '当前未登录或会话已失效，请先登录',
+  TRIAL_PHONE_UNBOUND: '该手机号未完成验证绑定，不能确认',
+  TRIAL_PHONE_MISMATCH: '手机号已变化，请重新查询',
+  TRIAL_NOT_CLAIMABLE: '该账号不是新用户且没有领取记录，不能补记',
+  IDEMPOTENCY_CONFLICT: '这个提交标识已用于其他账号，请重新确认',
 };
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
@@ -650,6 +655,22 @@ export const adminApi = {
     request<RegisterOneLinkSsoResponse>('/onelink/sso/register', {
       method: 'POST',
       body: JSON.stringify({}),
+    }),
+
+  lookupNewUserBenefit: (phone: string) =>
+    request<NewUserBenefitAccount>(`/new-user-benefits/lookup?phone=${encodeURIComponent(phone)}`),
+
+  claimNewUserBenefit: (userId: string, expectedPhone: string, idempotencyKey: string) =>
+    request<NewUserBenefitAccount>(`/new-user-benefits/${encodeURIComponent(userId)}/claim`, {
+      method: 'POST',
+      headers: { 'Idempotency-Key': idempotencyKey },
+      body: JSON.stringify({ expectedPhone }),
+    }),
+
+  setNewUserBenefitFlag: (userId: string, isNewUser: boolean) =>
+    request<NewUserBenefitAccount>(`/new-user-benefits/${encodeURIComponent(userId)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isNewUser }),
     }),
 };
 

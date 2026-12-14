@@ -940,6 +940,41 @@ describe('adminApi', () => {
       message: '未找到目标垂直业务场景配置',
     });
   });
+
+  it('looks up, claims and updates a new-user benefit with the admin session', async () => {
+    const account = {
+      userId: 'user/1',
+      nickname: '核对昵称',
+      phone: '13800000000',
+      isNewUser: false,
+      claimedAt: '2026-12-14T06:00:00.000Z',
+      claimedBy: { userId: 'admin-1', nickname: 'benefit-admin' },
+    };
+    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async () => jsonResponse(account));
+    vi.stubGlobal('fetch', fetchMock);
+    await adminApi.lookupNewUserBenefit('13800000000');
+    await adminApi.claimNewUserBenefit('user/1', '13800000000', 'claim-key_1');
+    await adminApi.setNewUserBenefitFlag('user/1', true);
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET'])).toEqual([
+      ['/api/v1/admin/new-user-benefits/lookup?phone=13800000000', 'GET'],
+      ['/api/v1/admin/new-user-benefits/user%2F1/claim', 'POST'],
+      ['/api/v1/admin/new-user-benefits/user%2F1', 'PATCH'],
+    ]);
+    const claim = fetchMock.mock.calls[1]?.[1];
+    expect(claim?.credentials).toBe('include');
+    expect(claim?.body).toBe(JSON.stringify({ expectedPhone: '13800000000' }));
+    expect(new Headers(claim?.headers).get('Idempotency-Key')).toBe('claim-key_1');
+    expect(new Headers(claim?.headers).get('Content-Type')).toBe('application/json');
+    expect(fetchMock.mock.calls[2]?.[1]?.body).toBe(JSON.stringify({ isNewUser: true }));
+    fetchMock.mockResolvedValueOnce(jsonResponse({ error: { code: 'TRIAL_NOT_CLAIMABLE' } }, 409));
+    await expect(
+      adminApi.claimNewUserBenefit('user/1', '13800000000', 'other-key'),
+    ).rejects.toMatchObject({
+      status: 409,
+      code: 'TRIAL_NOT_CLAIMABLE',
+      message: '该账号不是新用户且没有领取记录，不能补记',
+    });
+  });
 });
 
 describe('drama concurrency input', () => {

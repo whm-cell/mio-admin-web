@@ -6,6 +6,7 @@ import {
   ChevronRight,
   CloudDownload,
   Cpu,
+  Gift,
   History,
   KeyRound,
   Layers,
@@ -32,6 +33,7 @@ import { OneLinkAuthSandboxPage } from './components/OneLinkAuthSandboxPage';
 import { OneLinkModelsPage } from './components/OneLinkModelsPage';
 import { RevisionsPage } from './components/RevisionsPage';
 import { TemplatesPage } from './components/TemplatesPage';
+import { NewUserBenefitsPage } from './components/NewUserBenefitsPage';
 import { UsersPage } from './components/UsersPage';
 import type { AdminAccount } from './types';
 
@@ -41,6 +43,7 @@ export type ModelNavKey =
 export type NavKey =
   | ModelNavKey
   | 'users'
+  | 'benefits'
   | 'announcements'
   | 'monitoring'
   | 'workers'
@@ -65,6 +68,7 @@ const MODEL_SUB_ITEMS: readonly NavEntry[] = [
 
 const OTHER_NAV_ITEMS: readonly NavEntry[] = [
   { key: 'users', label: '人员管理', subtitle: 'C 端用户查询、改名与账号启停', icon: Users },
+  { key: 'benefits', label: '新用户福利', subtitle: '按手机号核对并确认已经领取', icon: Gift },
   { key: 'announcements', label: '系统通知', subtitle: '纯文本通知草稿、发布与撤回', icon: Bell },
   {
     key: 'monitoring',
@@ -342,6 +346,9 @@ export default function App() {
           {activeNav === 'revisions' && <RevisionsPage {...revisions} />}
           {activeNav === 'users' && (
             <UsersPage onOpenRevisions={openRevisionsFor} onSessionExpired={() => setAdmin(null)} />
+          )}
+          {activeNav === 'benefits' && (
+            <NewUserBenefitsPage onSessionExpired={() => setAdmin(null)} />
           )}
           {activeNav === 'announcements' && (
             <AnnouncementsPage onSessionExpired={() => setAdmin(null)} />
