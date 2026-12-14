@@ -153,6 +153,12 @@ function ExpectedClientIdField({
   );
 }
 
+const verificationModes = {
+  strict: { label: '严格关闭保护（strict）', description: 'onelink-sso-strict' },
+  introspect: { label: '在线验真（introspect）', description: null },
+  local_unverified: { label: '本地未验签（local_unverified）', description: 'onelink-sso-risk' },
+};
+
 function RegistrationDetails({ config, runtime }: AdminOneLinkSsoView) {
   const messages: Record<string, string> = {
     registered: '注册成功',
@@ -163,6 +169,7 @@ function RegistrationDetails({ config, runtime }: AdminOneLinkSsoView) {
   };
   const message = config.lastRegisterMessage;
   const fields = [
+    ['令牌验真', verificationModes[runtime.tokenVerificationMode].label],
     ['authorizeOrigin', runtime.authorizeOrigin ?? '未配置'],
     ['registerOrigin', runtime.registerOrigin ?? '未配置'],
     ['callbackUrl', runtime.callbackUrl ?? '未配置'],
@@ -352,7 +359,12 @@ export function OneLinkSsoSettingsCard({
               <SettingsSwitch
                 aria-label="万联单点登录开关"
                 checked={enabled}
-                aria-describedby={`${runtime.configured ? 'onelink-sso-help' : 'onelink-sso-blocked'}${runtime.tokenVerificationMode === 'payload_sub_unverified' ? ' onelink-sso-risk' : ''}`}
+                aria-describedby={[
+                  runtime.configured ? 'onelink-sso-help' : 'onelink-sso-blocked',
+                  verificationModes[runtime.tokenVerificationMode].description,
+                ]
+                  .filter(Boolean)
+                  .join(' ')}
                 disabled={!runtime.configured || busy}
                 onClick={() => edit(!enabled, input)}
               />
@@ -370,7 +382,12 @@ export function OneLinkSsoSettingsCard({
             万联登录服务尚未配置完成，暂时无法切换登录开关或注册客户端。
           </p>
         )}
-        {runtime?.tokenVerificationMode === 'payload_sub_unverified' && (
+        {runtime?.tokenVerificationMode === 'strict' && (
+          <p id="onelink-sso-strict" role="status" className="text-amber-800">
+            当前为严格关闭保护（strict）。配置在线验真（introspect）前，万联回调会拒绝所有令牌。
+          </p>
+        )}
+        {runtime?.tokenVerificationMode === 'local_unverified' && (
           <p id="onelink-sso-risk" role="alert" className="text-amber-800">
             当前未验证登录凭证的签名，存在联调风险。仅限在受控环境中使用。
           </p>

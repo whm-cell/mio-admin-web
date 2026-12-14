@@ -34,7 +34,7 @@ const sso: AdminOneLinkSsoView = {
     authorizeOrigin: 'https://sso.example.test',
     registerOrigin: 'https://register.example.test',
     callbackUrl: 'https://example.test/callback',
-    tokenVerificationMode: 'payload_sub_unverified',
+    tokenVerificationMode: 'strict',
   },
 };
 const drama: DramaSettings = {
