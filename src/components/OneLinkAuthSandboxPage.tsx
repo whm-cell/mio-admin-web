@@ -371,6 +371,8 @@ function SessionProfilePanel(p: {
   );
 }
 
+type PendingAction = 'auto_phone' | 'create' | 'bind_current' | 'cancel';
+
 function OneLinkPendingPanel(p: {
   pendingState: PendingState;
   sessionState: SessionState;
@@ -378,11 +380,17 @@ function OneLinkPendingPanel(p: {
 }) {
   const { pending, loading, error } = p.pendingState;
   const { session, profile } = p.sessionState;
-  const [submitting, setSubmitting] = useState<'create' | 'bind_current' | 'cancel' | null>(null);
+  const [submitting, setSubmitting] = useState<PendingAction | null>(null);
   const [panelError, setPanelError] = useState<InlineErrorFeedback | null>(null);
   const busy = submitting !== null;
 
   const mapErr = async (err: unknown, fb: string): Promise<InlineErrorFeedback> => {
+    if (err instanceof ApiClientError && err.code === 'ONELINK_ACCOUNT_MERGE_BLOCKED') {
+      return {
+        tone: 'warning',
+        message: '该手机号无法自动关联。请手动创建新账号或绑定已有 Mio 账号。',
+      };
+    }
     const { feedback, shouldRefresh } = classifyPendingError(err, fb);
     if (shouldRefresh) {
       setPanelError(feedback);
@@ -391,21 +399,31 @@ function OneLinkPendingPanel(p: {
     return feedback;
   };
 
-  const runAction = (kind: 'create' | 'bind_current' | 'cancel') => {
+  const runAction = (kind: PendingAction) => {
+    if (!pending) return;
     setSubmitting(kind);
     setPanelError(null);
     const task =
       kind === 'cancel'
         ? userAuthApi.cancelOneLinkPending().then(() => '已取消本次待确认的万联授权会话。')
         : userAuthApi
-            .completeOneLink({ action: kind, candidateToken: pending?.candidateToken ?? '' })
-            .then((res) =>
-              kind === 'create'
-                ? `已通过万联创建新 Mio 账号并登录（userId: ${res.userId}）。`
-                : res.alreadyBound
-                  ? `该万联账号已绑定至当前账号（幂等确认，userId: ${res.userId}）。`
-                  : `已成功将万联账号绑定至当前 C 端账号（userId: ${res.userId}）。`,
-            );
+            .completeOneLink({ action: kind, candidateToken: pending.candidateToken })
+            .then((res) => {
+              if (kind === 'auto_phone') {
+                const messages = {
+                  merged: '已关联同号 Mio 账号并登录',
+                  created: '已通过手机号创建新账号并登录',
+                  bound_phone: '已补绑手机号并登录',
+                  merge_blocked: '手机号已被占用，已登录原账号，未补绑手机号',
+                };
+                return res.accountAction ? messages[res.accountAction] : '已登录原账号';
+              }
+              if (kind === 'create')
+                return `已通过万联创建新 Mio 账号并登录（userId: ${res.userId}）。`;
+              return res.alreadyBound
+                ? `该万联账号已绑定至当前账号（幂等确认，userId: ${res.userId}）。`
+                : `已成功将万联账号绑定至当前 C 端账号（userId: ${res.userId}）。`;
+            });
     void task
       .then((msg) => p.onRefreshAll(msg))
       .catch(async (err: unknown) => setPanelError(await mapErr(err, '执行万联待确认操作失败')))
@@ -419,7 +437,11 @@ function OneLinkPendingPanel(p: {
       badge={
         pending && (
           <span className="px-2 py-0.5 rounded-full text-[11px] font-medium bg-indigo-100 text-indigo-800">
-            {pending.intent === 'login' ? '首次登录二选一' : '确认绑定当前账号'}
+            {pending.intent === 'bind'
+              ? '确认绑定当前账号'
+              : pending.autoPhoneEligible
+                ? '按手机号完成或手动选择'
+                : '首次登录二选一'}
           </span>
         )
       }
@@ -463,6 +485,14 @@ function OneLinkPendingPanel(p: {
 
           {pending.intent === 'login' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+              {pending.autoPhoneEligible && (
+                <div className="md:col-span-2">
+                  <Btn variant="indigo" disabled={busy} onClick={() => runAction('auto_phone')}>
+                    {submitting === 'auto_phone' ? '正在完成登录…' : '按已验证手机号自动完成'}
+                    {pending.phoneMasked && `（${pending.phoneMasked}）`}
+                  </Btn>
+                </div>
+              )}
               <div className={`${SUBCARD} flex flex-col items-start justify-between gap-4`}>
                 <p className="text-xs text-slate-600 leading-relaxed">
                   <strong className="block text-slate-900 mb-1">创建新账号</strong>
@@ -646,7 +676,7 @@ export function OneLinkAuthSandboxPage() {
             <p className="text-xs text-slate-600 leading-relaxed">
               <strong className="text-slate-900">万联登录入口：</strong>
               发起 <code className="font-mono">login</code>{' '}
-              跳转万联授权；已绑定直接登录，未绑定返回本页二选一。
+              跳转万联授权。回调后会直接登录或提示你在本页完成账号操作。
             </p>
             <Btn
               variant="primary"
