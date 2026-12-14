@@ -4,6 +4,7 @@ import { adminApi, ApiClientError, CODE_LABELS } from '../api';
 import type { AdminUserDetail, AdminUserItem, AdminUsersListResponse } from '../types';
 import { useCatalogDialog } from './CreateModelModal';
 import { CatalogMenu } from './PlatformDefaultsCard';
+import { trialFields, UserTrialModal } from './UserTrialModal';
 
 type Status = AdminUserItem['status'];
 type Query = { q: string; status: Status | undefined; page: number };
@@ -15,7 +16,7 @@ type ListState =
 type Edit =
   | { kind: 'rename'; userId: string; name: string }
   | { kind: 'disable'; userId: string; name: string; phoneNumber: string | null };
-type Modal = Edit | { kind: 'detail'; userId: string } | null;
+type Modal = Edit | { kind: 'detail'; userId: string } | { kind: 'trial'; userId: string } | null;
 type Action = Edit | { kind: 'enable'; userId: string };
 type Feedback = { kind: 'notice' | 'error'; message: string };
 type Operation = Feedback | { kind: 'saving' } | null;
@@ -158,7 +159,7 @@ type RowFields = Pick<
   AdminUserItem,
   'name' | 'displayId' | 'phoneNumber' | 'email' | 'loginMethods' | 'status' | 'createdAt'
 >;
-type RowAction = Action['kind'] | 'detail' | 'audits' | 'copy';
+type RowAction = Action['kind'] | 'detail' | 'trial' | 'audits' | 'copy';
 
 function UserRow({
   name,
@@ -227,6 +228,7 @@ function UserRow({
               label={`${name} 的更多操作`}
               items={[
                 { label: '查看详情', disabled: busy, onSelect: () => onAction('detail') },
+                { label: '新用户试用', disabled: busy, onSelect: () => onAction('trial') },
                 { label: '查看操作审计', disabled: busy, onSelect: () => onAction('audits') },
                 { label: '复制用户 ID', disabled: busy, onSelect: () => onAction('copy') },
                 status === 'active'
@@ -444,6 +446,7 @@ function UserDetailDrawer({
             ['微信昵称', user.wechatNickname],
             ['登录方式', loginMethods(user.loginMethods)],
             ['状态', statuses[user.status]],
+            ...trialFields(user.trial),
             ...(user.disabledAt ? [['禁用时间', dateTime.format(new Date(user.disabledAt))]] : []),
             ...(user.deletedAt ? [['注销时间', dateTime.format(new Date(user.deletedAt))]] : []),
             ['活跃会话数', String(user.activeSessionCount)],
@@ -558,6 +561,7 @@ export function UsersPage({ onOpenRevisions, onSessionExpired }: UsersPageProps)
     setOperation(null);
     switch (action) {
       case 'detail':
+      case 'trial':
         return setModal({ kind: action, userId });
       case 'audits':
         return onOpenRevisions(userId, 'audits');
@@ -576,6 +580,7 @@ export function UsersPage({ onOpenRevisions, onSessionExpired }: UsersPageProps)
   const loading = list.kind === 'loading';
   const saving = operation?.kind === 'saving';
   const feedback = saving ? null : operation;
+  const dialogProps = { onClose: closeModal, onSessionExpired };
   const pageButton =
     'cursor-pointer rounded-md px-2 py-1.5 enabled:hover:bg-slate-100 disabled:cursor-default disabled:text-slate-400';
   return (
@@ -695,12 +700,13 @@ export function UsersPage({ onOpenRevisions, onSessionExpired }: UsersPageProps)
       {modal &&
         (modal.kind === 'detail' ? (
           <UserDetailDrawer
+            {...dialogProps}
             userId={modal.userId}
-            onClose={closeModal}
-            onSessionExpired={onSessionExpired}
             onCopy={() => void copyId(modal.userId)}
             feedback={feedback}
           />
+        ) : modal.kind === 'trial' ? (
+          <UserTrialModal key={modal.userId} userId={modal.userId} {...dialogProps} />
         ) : (
           <UserEditDialog
             target={modal}

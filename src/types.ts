@@ -9,7 +9,23 @@ export interface AdminUserItem {
   createdAt: string;
 }
 
+export interface AdminTrialClaim {
+  claimedAt: string;
+  claimedByAdminId: string;
+  claimedByAdminName: string;
+  claimedPhoneNumber: string;
+}
+
+export type AdminUserTrial = {
+  isNewUser: boolean;
+  reminderDismissed: boolean;
+} & (
+  { status: 'claimed'; claim: AdminTrialClaim } | { status: 'eligible' | 'ineligible'; claim: null }
+);
+
 export interface AdminUserDetail extends AdminUserItem {
+  phoneNumberVerified: boolean;
+  trial: AdminUserTrial;
   wechatNickname: string | null;
   disabledAt: string | null;
   deletedAt: string | null;

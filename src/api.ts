@@ -9,6 +9,7 @@ import type {
   AdminModelItem,
   AdminOneLinkSsoView,
   AdminPlatformDefaultItem,
+  AdminTrialClaim,
   AdminUserDetail,
   AdminUserItem,
   AdminUsersListResponse,
@@ -57,11 +58,13 @@ import type {
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
+  readonly claim?: AdminTrialClaim;
 
-  constructor(status: number, code: string, message: string) {
+  constructor(status: number, code: string, message: string, claim?: AdminTrialClaim) {
     super(message);
     this.status = status;
     this.code = code;
+    this.claim = claim;
   }
 }
 
@@ -91,6 +94,10 @@ interface ModelMutationInput {
 export const CODE_LABELS: Record<string, string> = {
   USER_NOT_FOUND: '用户不存在',
   ACCOUNT_DELETED: '该账号已注销，无法修改或恢复',
+  ACCOUNT_DISABLED: '该账号已禁用，无法继续操作',
+  TRIAL_ALREADY_CLAIMED: '该账号已登记领取，不能重复登记或修改标记',
+  TRIAL_NOT_ELIGIBLE: '该账号已无试用资格，请重新核对',
+  TRIAL_PHONE_MISMATCH: '手机号与账号当前已验证的号码不符，请重新核对',
   NOTIFICATIONS_UNAVAILABLE: '后端未启用系统通知服务或通知数据库暂不可用',
   ANNOUNCEMENT_NOT_FOUND: '未找到目标系统通知，可能已被删除',
   ANNOUNCEMENT_INPUT_INVALID:
@@ -154,7 +161,6 @@ export const CODE_LABELS: Record<string, string> = {
   INVALID_OTP: '验证码错误或已过期，请重新核对或再次获取',
   INVALID_INPUT: '请求参数格式不合法，请检查输入后重试',
   AUTH_UNAVAILABLE: '认证服务当前暂不可用，请稍后重试',
-  ACCOUNT_DISABLED: '当前账号已被停用，无法继续登录或绑定',
   PHONE_CONFLICT: '该登录方式已绑定，暂不能完成本次操作',
   SMS_UNAVAILABLE: '短信验证码服务当前未配置或已关闭',
   SMS_RATE_LIMITED: '验证码发送过于频繁，请稍后再试',
@@ -174,16 +180,21 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (!response.ok) {
     let code = 'REQUEST_FAILED';
     let message = `请求失败 (HTTP ${response.status})`;
+    let claim: AdminTrialClaim | undefined;
     try {
-      const data = (await response.json()) as { error?: { code?: string; message?: string } };
+      const data = (await response.json()) as {
+        error?: { code?: string; message?: string };
+        claim?: AdminTrialClaim;
+      };
       if (data?.error?.code) {
         code = data.error.code;
         message = CODE_LABELS[code] ?? data.error.message ?? message;
+        if (code === 'TRIAL_ALREADY_CLAIMED' && response.status === 409) claim = data.claim;
       }
     } catch {
       // Ignore non-JSON error body
     }
-    throw new ApiClientError(response.status, code, message);
+    throw new ApiClientError(response.status, code, message, claim);
   }
   return (await response.json()) as T;
 }
@@ -223,6 +234,18 @@ export const adminApi = {
 
   getUser: (userId: string) =>
     request<{ user: AdminUserDetail }>(`/users/${encodeURIComponent(userId)}`),
+
+  setUserTrialFlag: (userId: string, isNewUser: boolean) =>
+    request<{ user: AdminUserDetail }>(`/users/${encodeURIComponent(userId)}/trial-flag`, {
+      method: 'PATCH',
+      body: JSON.stringify({ isNewUser }),
+    }),
+
+  claimUserTrial: (userId: string, phoneNumber: string) =>
+    request<{ user: AdminUserDetail }>(`/users/${encodeURIComponent(userId)}/trial-claim`, {
+      method: 'POST',
+      body: JSON.stringify({ phoneNumber }),
+    }),
 
   renameUser: (userId: string, name: string) =>
     request<{ user: AdminUserItem }>(`/users/${encodeURIComponent(userId)}`, {
