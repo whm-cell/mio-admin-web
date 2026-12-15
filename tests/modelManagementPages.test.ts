@@ -112,7 +112,6 @@ const smartUpscaleScene: AdminDynamicSceneView = {
   revision: 0,
   primaryModelId: null,
   fallbackModelIds: [],
-  eligibleModelIds: [onelinkModel.rawModelId, hiddenManualModel.rawModelId],
   modelStates: [],
   updatedBy: null,
   updatedAt: null,
@@ -191,6 +190,30 @@ function pendingResponse<T = Response>() {
     finish = resolve;
   });
   return { promise, finish };
+}
+
+async function scenePage(scene: AdminDynamicSceneView, initialModels: AdminModelItem[]) {
+  const fetchMock = vi
+    .fn<typeof fetch>()
+    .mockResolvedValueOnce(json({ items: [scene] }))
+    .mockResolvedValueOnce(json({ items: initialModels, platformDefaults: [] }));
+  vi.stubGlobal('fetch', fetchMock);
+  const frame = new HookFrame();
+  const onOpenRevisions = vi.fn();
+  const view = () => frame.render(() => DynamicModelsPage({ onOpenRevisions }));
+  const card = () => element(view(), (node) => node.type === 'article');
+  const control = (label: string) => element(card(), (node) => node.props['aria-label'] === label);
+  const picker = () => dialog(view(), 'scene-image-model-title');
+  const option = (id: string) =>
+    element(picker(), (node) => node.type === 'button' && textContent(node).includes(id));
+  const choose = async (id: string) => {
+    await vi.waitFor(() => expect(option(id).props.disabled).toBe(false));
+    fire(option(id), 'onClick');
+    expect(renderToStaticMarkup(view())).not.toContain('<dialog');
+  };
+  view();
+  await vi.waitFor(() => expect(textContent(card())).toContain(scene.label));
+  return { view, card, control, picker, option, choose, fetchMock, onOpenRevisions };
 }
 
 function makeChatModel(
@@ -555,171 +578,274 @@ describe('Model Management redesigned pages', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('binds a C-end hidden manual model as primary and an OneLink model as fallback in DynamicModelsPage', async () => {
-    let savedPayload: unknown = null;
-    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
-      const path = String(input).replace('/api/v1/admin', '');
-      const method = init?.method ?? 'GET';
-      if (method === 'GET' && path === '/dynamic-models') {
-        return json({ items: [smartUpscaleScene] });
-      }
-      if (method === 'GET' && path === '/models') {
-        return json({
-          summary: {},
-          items: [onelinkModel, hiddenManualModel],
-          platformDefaults: [],
-        });
-      }
-      if (method === 'PUT' && path === '/dynamic-models/image.smart_upscale') {
-        savedPayload = JSON.parse(String(init?.body));
-        return json({
-          item: {
-            ...smartUpscaleScene,
-            enabled: true,
-            revision: 1,
-            primaryModelId: hiddenManualModel.rawModelId,
-            fallbackModelIds: [onelinkModel.rawModelId],
-          },
-        });
-      }
-      throw new Error(`Unexpected ${method} ${path}`);
+  it('refreshes every picker from enabled image routes, searches locally and saves the ordered chain', async () => {
+    const pending = makeModel({
+      rawModelId: 'async-draw',
+      displayLabel: '异步绘制',
+      vendorLabel: 'Example Studio',
+      category: null,
+      imageRouteMeta: {
+        ...onelinkModel.imageRouteMeta!,
+        driver: 'fixture-async',
+        runtimeAvailable: false,
+      },
     });
-    vi.stubGlobal('fetch', fetchMock);
+    const disabled = makeModel({
+      rawModelId: 'disabled-route',
+      imageRouteMeta: { ...onelinkModel.imageRouteMeta!, enabled: false },
+    });
+    const unrouted = makeModel({ rawModelId: 'no-route', imageRouteMeta: null, imageRoute: null });
+    const items = [onelinkModel, hiddenManualModel, pending, disabled, unrouted];
+    const ui = await scenePage(smartUpscaleScene, [makeModel({ rawModelId: 'old-model' })]);
+    ui.fetchMock.mockImplementation(async () => json({ items }));
+    expect(textContent(ui.card())).toContain('未绑定主模型');
+    expect(textContent(ui.card())).toContain('0/5');
+    expect(textContent(ui.card())).not.toMatch(/添加降级模型|保存场景配置/);
 
-    const frame = new HookFrame();
-    const view = () => frame.render(() => DynamicModelsPage({}));
-    view();
-    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain('智能超清'));
+    fire(ui.control('智能超清 选择图片模型'), 'onClick');
+    await vi.waitFor(() => expect(ui.option(pending.rawModelId).props.disabled).toBe(false));
+    expect(ui.fetchMock.mock.calls.map(([url]) => url)).toEqual([
+      '/api/v1/admin/dynamic-models',
+      '/api/v1/admin/models',
+      '/api/v1/admin/models',
+    ]);
+    const list = textContent(ui.picker());
+    expect(list).toContain('内部超清专用 (internal-upscale-pro)');
+    expect(list).toContain('手动 · 隐藏 · volcengine-ark-images');
+    expect(list).toContain('OneLink · 公开 · fixture-async');
+    expect(list).not.toMatch(/old-model|disabled-route|no-route/);
+    expect(ui.option(onelinkModel.rawModelId).props.disabled).toBe(false);
 
-    // Save controls stay hidden before any edit
-    expect(renderToStaticMarkup(view())).not.toContain('保存场景配置');
+    const search = (value: string) => {
+      fire(ui.control('搜索图片模型'), 'onChange', { target: { value } });
+      return textContent(ui.picker());
+    };
+    expect(search('不存在的模型')).toContain('没有匹配的图片模型');
+    for (const keyword of ['异步绘制', 'ASYNC-DRAW', ' studio ', 'FIXTURE-ASYNC']) {
+      const filtered = search(keyword);
+      expect(filtered).toContain('异步绘制 (async-draw)');
+      expect(filtered).not.toMatch(/内部超清专用|Seedream/);
+    }
+    search('内部超清');
+    await ui.choose(hiddenManualModel.rawModelId);
+    expect(ui.fetchMock).toHaveBeenCalledTimes(3);
+    expect(textContent(ui.control('智能超清 更换模型'))).toContain('内部超清专用');
+    fire(ui.control('启用 智能超清'), 'onChange', { target: { checked: true } });
 
-    // Hidden manual model is available as primary candidate
-    const primarySelect = element(
-      view(),
-      (node) => node.type === 'select' && node.props['aria-label'] === '智能超清 主模型',
-    );
-    expect(renderToStaticMarkup(primarySelect)).toContain('internal-upscale-pro');
-    expect(renderToStaticMarkup(primarySelect)).toContain('手动/隐藏');
+    fire(button(ui.card(), '+ 添加降级模型'), 'onClick');
+    await vi.waitFor(() => expect(ui.option(onelinkModel.rawModelId).props.disabled).toBe(false));
+    expect(textContent(ui.picker())).not.toMatch(/internal-upscale-pro|disabled-route|no-route/);
+    await ui.choose(onelinkModel.rawModelId);
+    fire(button(ui.card(), '+ 添加降级模型'), 'onClick');
+    await vi.waitFor(() => expect(ui.option(pending.rawModelId).props.disabled).toBe(false));
+    expect(textContent(ui.picker())).not.toMatch(/内部超清专用|Seedream/);
+    await ui.choose(pending.rawModelId);
+    expect(ui.fetchMock.mock.calls.slice(3).map(([url]) => url)).toEqual([
+      '/api/v1/admin/models',
+      '/api/v1/admin/models',
+    ]);
+    expect(textContent(ui.card())).toContain('2/5');
+    expect(textContent(ui.card())).toContain('上游已消失');
+    fire(ui.control('上移降级模型 async-draw'), 'onClick');
+    expect(ui.control('上移降级模型 async-draw').props.disabled).toBe(true);
 
-    fire(primarySelect, 'onChange', { target: { value: hiddenManualModel.rawModelId } });
-    const enableToggle = element(
-      view(),
-      (node) => node.type === 'input' && node.props['aria-label'] === '启用 智能超清',
-    );
-    fire(enableToggle, 'onChange', { target: { checked: true } });
-
-    const fallbackSelect = element(
-      view(),
-      (node) => node.type === 'select' && node.props['aria-label'] === '智能超清 添加降级模型',
-    );
-    fire(fallbackSelect, 'onChange', { target: { value: onelinkModel.rawModelId } });
-    fire(button(view(), '保存场景配置'), 'onClick');
-
-    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain('已保存'));
-    expect(renderToStaticMarkup(view())).not.toContain('保存场景配置');
-    expect(savedPayload).toEqual({
+    const expected = {
       expectedRevision: 0,
       enabled: true,
-      primaryModelId: 'internal-upscale-pro',
-      fallbackModelIds: ['doubao-seedream-5-0-260128'],
-    });
+      primaryModelId: hiddenManualModel.rawModelId,
+      fallbackModelIds: [pending.rawModelId, onelinkModel.rawModelId],
+    };
+    const save = pendingResponse();
+    ui.fetchMock.mockReturnValueOnce(save.promise);
+    fire(button(ui.card(), '保存场景配置'), 'onClick');
+    expect(button(ui.card(), '保存中…').props.disabled).toBe(true);
+    expect(ui.control('智能超清 更换模型').props.disabled).toBe(true);
+    const [url, init] = ui.fetchMock.mock.calls.at(-1)!;
+    expect(url).toBe('/api/v1/admin/dynamic-models/image.smart_upscale');
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual(expected);
+    save.finish(
+      json({
+        item: {
+          ...smartUpscaleScene,
+          revision: 1,
+          enabled: true,
+          primaryModelId: expected.primaryModelId,
+          fallbackModelIds: expected.fallbackModelIds,
+        },
+      }),
+    );
+    await vi.waitFor(() => expect(textContent(ui.card())).toContain('已保存'));
+    expect(textContent(ui.card())).not.toContain('保存场景配置');
   });
 
-  it('uses server eligibility for inpaint options and bound models even when catalog route flags disagree', async () => {
-    const primary = makeModel({
-      ...hiddenManualModel,
-      rawModelId: 'inpaint-primary',
-      imageRouteMeta: null,
-    });
-    const fallback = makeModel({ rawModelId: 'inpaint-fallback', imageRouteMeta: null });
-    const formerFallback = makeModel({ rawModelId: 'former-fallback' });
+  it('keeps the last successful list and the unsaved inpaint draft through a failed refresh and retry', async () => {
     const scene: AdminDynamicSceneView = {
       ...smartUpscaleScene,
       sceneKey: 'image.inpaint',
       label: '局部涂抹重绘',
       consumerStatus: 'active',
-      primaryModelId: primary.rawModelId,
-      fallbackModelIds: [formerFallback.rawModelId],
-      eligibleModelIds: [fallback.rawModelId, primary.rawModelId],
+    };
+    const ui = await scenePage(scene, []);
+    const items = [hiddenManualModel, onelinkModel];
+    ui.fetchMock.mockResolvedValueOnce(json({ items }));
+    fire(ui.control('局部涂抹重绘 选择图片模型'), 'onClick');
+    await ui.choose(hiddenManualModel.rawModelId);
+    fire(ui.control('启用 局部涂抹重绘'), 'onChange', { target: { checked: true } });
+    const refresh = pendingResponse();
+    ui.fetchMock.mockReturnValueOnce(refresh.promise);
+    fire(button(ui.card(), '+ 添加降级模型'), 'onClick');
+    expect(ui.option(onelinkModel.rawModelId).props.disabled).toBe(true);
+    expect(textContent(ui.picker())).toContain('正在加载图片模型');
+    refresh.finish(
+      json({ error: { code: 'CATALOG_BUSY', message: '模型目录同步中，请稍后重试' } }, 503),
+    );
+    await vi.waitFor(() =>
+      expect(textContent(ui.picker())).toContain('模型目录同步中，请稍后重试'),
+    );
+    expect(ui.option(onelinkModel.rawModelId).props.disabled).toBe(false);
+    expect(textContent(ui.control('局部涂抹重绘 更换模型'))).toContain('内部超清专用');
+    expect(ui.control('启用 局部涂抹重绘').props.checked).toBe(true);
+    expect(textContent(ui.card())).toContain('保存场景配置');
+
+    const fresh = makeModel({ rawModelId: 'fresh-maskless-model' });
+    ui.fetchMock.mockResolvedValueOnce(json({ items: [hiddenManualModel, fresh] }));
+    fire(button(ui.picker(), '重试'), 'onClick');
+    await ui.choose(fresh.rawModelId);
+    expect(ui.fetchMock).toHaveBeenCalledTimes(5);
+    expect(textContent(ui.card())).toContain('fresh-maskless-model');
+    expect(textContent(ui.card())).not.toContain('模型目录同步中');
+    expect(ui.control('启用 局部涂抹重绘').props.checked).toBe(true);
+  });
+
+  it('ignores a late result after Escape and reopening the outpaint picker', async () => {
+    const ui = await scenePage(
+      {
+        ...smartUpscaleScene,
+        sceneKey: 'image.outpaint',
+        label: '智能扩图',
+      },
+      [],
+    );
+    const first = pendingResponse();
+    ui.fetchMock
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce(json({ items: [onelinkModel] }));
+    fire(ui.control('智能扩图 选择图片模型'), 'onClick');
+    const cancel = ui.picker().props.onCancel;
+    if (typeof cancel !== 'function') throw new Error('Missing dialog cancel handler');
+    cancel({ preventDefault() {} });
+    expect(renderToStaticMarkup(ui.view())).not.toContain('<dialog');
+    fire(ui.control('智能扩图 选择图片模型'), 'onClick');
+    await vi.waitFor(() => expect(ui.option(onelinkModel.rawModelId).props.disabled).toBe(false));
+    const late = json({ items: [hiddenManualModel] });
+    first.finish(late);
+    await vi.waitFor(() => expect(late.bodyUsed).toBe(true));
+    expect(textContent(ui.picker())).not.toContain(hiddenManualModel.rawModelId);
+    await ui.choose(onelinkModel.rawModelId);
+    expect(textContent(ui.control('智能扩图 更换模型'))).toContain('Seedream 5.0');
+  });
+
+  it('preserves the draft and last catalog when only the page catalog refresh fails', async () => {
+    const ui = await scenePage(smartUpscaleScene, [onelinkModel]);
+    ui.fetchMock
+      .mockResolvedValueOnce(json({ items: [hiddenManualModel] }))
+      .mockResolvedValueOnce(json({ items: [smartUpscaleScene] }))
+      .mockRejectedValueOnce(new Error('目录读取失败'));
+    const platform = () =>
+      element(ui.view(), (node) => node.props['aria-labelledby'] === 'platform-defaults-title');
+    const before = renderToStaticMarkup(platform());
+    fire(ui.control('智能超清 选择图片模型'), 'onClick');
+    await ui.choose(hiddenManualModel.rawModelId);
+    expect(renderToStaticMarkup(platform())).toBe(before);
+
+    fire(button(ui.view(), '刷新'), 'onClick');
+    await vi.waitFor(() => expect(textContent(platform())).toContain('目录读取失败'));
+    expect(textContent(ui.control('智能超清 更换模型'))).toContain('内部超清专用');
+    expect(textContent(ui.card())).toContain('保存场景配置');
+  });
+
+  it('limits the chain to five, deduplicates a promoted fallback and clears the chain with the primary', async () => {
+    const fallbacks = Array.from({ length: 5 }, (_, index) =>
+      makeModel({ rawModelId: 'backup-' + index }),
+    );
+    const items = [hiddenManualModel, ...fallbacks];
+    const ui = await scenePage(
+      {
+        ...smartUpscaleScene,
+        enabled: true,
+        primaryModelId: hiddenManualModel.rawModelId,
+        fallbackModelIds: fallbacks.map((item) => item.rawModelId),
+      },
+      items,
+    );
+    expect(textContent(ui.card())).toContain('5/5');
+    expect(textContent(ui.card())).not.toContain('添加降级模型');
+    fire(button(ui.card(), '变更记录'), 'onClick');
+    expect(ui.onOpenRevisions).toHaveBeenCalledWith('image.smart_upscale');
+    ui.fetchMock.mockResolvedValueOnce(json({ items }));
+    fire(ui.control('智能超清 更换模型'), 'onClick');
+    await ui.choose('backup-1');
+    expect(textContent(ui.control('智能超清 更换模型'))).toContain('backup-1');
+    expect(textContent(ui.card())).toContain('4/5');
+    const chain = () => textContent(element(ui.card(), (node) => node.type === 'ol'));
+    expect(chain()).not.toContain('backup-1');
+    fire(ui.control('下移降级模型 backup-0'), 'onClick');
+    expect(chain()).toMatch(/backup-2.*backup-0/);
+    fire(ui.control('移除降级模型 backup-2'), 'onClick');
+    expect(chain()).not.toContain('backup-2');
+    fire(ui.control('清除 智能超清 主模型及降级链'), 'onClick');
+    expect(textContent(ui.card())).toContain('0/5');
+    expect(textContent(ui.card())).not.toMatch(/backup-|添加降级模型/);
+    expect(button(ui.card(), '保存场景配置').props.disabled).toBe(true);
+    fire(button(ui.card(), '放弃修改'), 'onClick');
+    expect(textContent(ui.card())).toContain('5/5');
+    expect(textContent(ui.card())).not.toContain('保存场景配置');
+  });
+
+  it('shows binding failures, keeps the draft on save errors and reloads a conflicting revision', async () => {
+    const scene: AdminDynamicSceneView = {
+      ...smartUpscaleScene,
+      revision: 7,
+      primaryModelId: 'missing',
+      fallbackModelIds: [onelinkModel.rawModelId, 'disabled'],
       modelStates: [
         {
-          rawModelId: formerFallback.rawModelId,
+          rawModelId: 'missing',
           displayLabel: null,
-          originSource: formerFallback.originSource,
-          userVisible: true,
-          inLatestProbe: true,
+          originSource: null,
+          userVisible: false,
+          inLatestProbe: false,
           status: 'unavailable',
-          reason: 'SCENE_MODEL_CAPABILITY_MISMATCH',
+          reason: 'MODEL_NOT_FOUND',
         },
       ],
     };
-    let savedPayload: unknown;
-    const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
-      const path = String(input);
-      const method = init?.method ?? 'GET';
-      if (method === 'GET' && path.endsWith('/dynamic-models')) return json({ items: [scene] });
-      if (method === 'GET' && path.endsWith('/models'))
-        return json({
-          items: [primary, fallback, formerFallback, onelinkModel],
-          platformDefaults: [],
-        });
-      if (method === 'PUT' && path.endsWith('/dynamic-models/image.inpaint')) {
-        savedPayload = JSON.parse(String(init?.body));
-        return json({
-          item: {
-            ...scene,
-            revision: 1,
-            fallbackModelIds: [fallback.rawModelId],
-            eligibleModelIds: [fallback.rawModelId, onelinkModel.rawModelId, primary.rawModelId],
-            modelStates: [],
-          },
-        });
-      }
-      throw new Error(`Unexpected ${method} ${path}`);
+    const disabled = makeModel({
+      rawModelId: 'disabled',
+      imageRouteMeta: { ...onelinkModel.imageRouteMeta!, enabled: false },
     });
-    vi.stubGlobal('fetch', fetchMock);
-
-    const frame = new HookFrame();
-    const view = () => frame.render(() => DynamicModelsPage({}));
-    const select = (label: string) =>
-      element(view(), (node) => node.type === 'select' && node.props['aria-label'] === label);
-    view();
-    await vi.waitFor(() => expect(renderToStaticMarkup(view())).toContain('局部涂抹重绘'));
-
-    const initialOptions = renderToStaticMarkup(select('局部涂抹重绘 主模型'));
-    expect(initialOptions).toContain(`value="${primary.rawModelId}"`);
-    expect(initialOptions).toContain(`value="${fallback.rawModelId}"`);
-    expect(initialOptions).not.toContain(`value="${onelinkModel.rawModelId}"`);
-    expect(initialOptions).not.toContain(`value="${formerFallback.rawModelId}"`);
-    const mismatch = '模型路由不支持该场景所需能力';
-    const initialHtml = renderToStaticMarkup(view());
-    expect(initialHtml).toContain(mismatch);
-    expect(initialHtml).not.toContain('当前不可用');
-
-    fire(
-      element(view(), (node) => node.props['aria-label'] === '移除降级模型 former-fallback'),
-      'onClick',
-    );
-    const fallbackSelect = select('局部涂抹重绘 添加降级模型');
-    const fallbackOptions = renderToStaticMarkup(fallbackSelect);
-    expect(fallbackOptions).toContain(`value="${fallback.rawModelId}"`);
-    expect(fallbackOptions).not.toContain(`value="${formerFallback.rawModelId}"`);
-    expect(fallbackOptions).not.toContain(`value="${onelinkModel.rawModelId}"`);
-    fire(fallbackSelect, 'onChange', { target: { value: fallback.rawModelId } });
-    fire(button(view(), '保存场景配置'), 'onClick');
-    await vi.waitFor(() => {
-      expect(renderToStaticMarkup(select('局部涂抹重绘 主模型'))).toContain(
-        `value="${onelinkModel.rawModelId}"`,
-      );
-      expect(renderToStaticMarkup(view())).toContain('已保存');
+    const ui = await scenePage(scene, [onelinkModel, disabled]);
+    expect(textContent(ui.card())).toContain('模型已删除');
+    expect(textContent(ui.card())).toContain('路由已停用');
+    expect(textContent(ui.card())).toContain('上游已消失');
+    fire(ui.control('移除降级模型 disabled'), 'onClick');
+    ui.fetchMock
+      .mockResolvedValueOnce(json({ error: { code: 'ADAPTER_PENDING' } }, 409))
+      .mockResolvedValueOnce(json({ error: { code: 'SETTINGS_CONFLICT' } }, 409))
+      .mockResolvedValueOnce(json({ items: [{ ...smartUpscaleScene, revision: 8 }] }))
+      .mockResolvedValueOnce(json({ items: [], platformDefaults: [] }));
+    fire(button(ui.card(), '保存场景配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(ui.card())).toContain('路由未就绪'));
+    expect(textContent(ui.card())).toContain('1/5');
+    fire(button(ui.card(), '保存场景配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(ui.card())).toContain('刷新最新配置'));
+    expect(JSON.parse(String(ui.fetchMock.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+      expectedRevision: 7,
     });
-    expect(savedPayload).toEqual({
-      expectedRevision: 0,
-      enabled: false,
-      primaryModelId: primary.rawModelId,
-      fallbackModelIds: [fallback.rawModelId],
-    });
+    fire(button(ui.card(), '刷新最新配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(ui.card())).toContain('未绑定主模型'));
+    expect(textContent(ui.card())).not.toMatch(/刷新最新配置|保存场景配置/);
   });
 
   it('splits OneLink models from manual models, shows upstream drift & cross-source hint, and supports direct ignore/unignore', async () => {

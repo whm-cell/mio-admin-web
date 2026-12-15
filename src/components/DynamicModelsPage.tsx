@@ -2,7 +2,6 @@ import { AlertCircle, ArrowDown, ArrowUp, Check, History, RefreshCw, X } from 'l
 import { useCallback, useEffect, useState } from 'react';
 import { adminApi, ApiClientError } from '../api';
 import type {
-  AdminDynamicSceneModelState,
   AdminDynamicSceneView,
   AdminModelItem,
   AdminPlatformDefaultItem,
@@ -10,50 +9,22 @@ import type {
 } from '../types';
 import { catalogErrorMessage } from './CreateModelModal';
 import { PlatformDefaultsCard } from './PlatformDefaultsCard';
-import { OPERATION_LABELS } from './providerOperations';
+import {
+  SceneImageModelPicker,
+  SceneModelLabel,
+  sceneCatalog,
+  sceneErrorMessage,
+  useSceneImageModelPicker,
+} from './SceneImageModelPicker';
+import type { SceneCatalog } from './SceneImageModelPicker';
 
 const MAX_FALLBACKS = 5;
-
-const UNAVAILABLE_REASON_LABELS: Record<string, string> = {
-  MODEL_NOT_FOUND: '模型已删除',
-  MODEL_ROUTE_DISABLED: '路由已停用',
-  MODEL_USAGE_UNSUPPORTED: '不支持当前用途',
-  ADAPTER_PENDING: '路由未就绪',
-  MODEL_CONTEXT_WINDOW_REQUIRED: '缺少上下文窗口配置',
-  MODEL_MAX_OUTPUT_TOKENS_REQUIRED: '缺少最大输出配置',
-  SCENE_MODEL_CAPABILITY_MISMATCH: '模型路由不支持该场景所需能力',
-};
-
-function readableUnavailableReason(reason: string | undefined): string {
-  if (!reason) return '当前不可用';
-  return UNAVAILABLE_REASON_LABELS[reason] ?? '路由未就绪';
-}
 
 interface DynamicModelsPageProps {
   onOpenRevisions?: (targetId: string) => void;
 }
 
-interface SceneDraft {
-  enabled: boolean;
-  primaryModelId: string | null;
-  fallbackModelIds: string[];
-}
-
-function originShortLabel(origin: AdminModelItem['originSource'] | null): string {
-  if (origin === 'admin-manual') return '手动';
-  if (origin === 'onelink-import' || origin === 'route-import') return 'OneLink';
-  return '未知';
-}
-
-function formatCandidateOption(item: AdminModelItem): string {
-  const name =
-    item.displayLabel && item.displayLabel !== item.rawModelId
-      ? `${item.displayLabel} (${item.rawModelId})`
-      : item.rawModelId;
-  const origin = originShortLabel(item.originSource);
-  const vis = item.policy.userVisible ? '公开' : '隐藏';
-  return `${name} · ${origin}/${vis}`;
-}
+type SceneDraft = Pick<AdminDynamicSceneView, 'enabled' | 'primaryModelId' | 'fallbackModelIds'>;
 
 function sceneDraftFromView(scene: AdminDynamicSceneView): SceneDraft {
   return {
@@ -83,19 +54,210 @@ function HelpTip({ text }: { text: string }) {
   );
 }
 
+interface SceneModelFieldsProps {
+  scene: Pick<AdminDynamicSceneView, 'sceneKey' | 'label' | 'modelStates'>;
+  draft: SceneDraft;
+  models: SceneCatalog | null;
+  onLoaded: (models: SceneCatalog) => void;
+  disabled: boolean;
+  onChange: (draft: SceneDraft) => void;
+}
+
+function SceneModelFields({
+  scene,
+  draft,
+  models,
+  onLoaded,
+  disabled,
+  onChange,
+}: SceneModelFieldsProps) {
+  const { picker, open, close } = useSceneImageModelPicker(onLoaded);
+  const { primaryModelId, fallbackModelIds } = draft;
+  const primaryAction = primaryModelId ? '更换模型' : '选择图片模型';
+  const triggerDisabled = disabled || picker !== null;
+
+  function modelLabel(id: string) {
+    return (
+      <SceneModelLabel
+        id={id}
+        model={models?.get(id)}
+        saved={scene.modelStates.find((state) => state.rawModelId === id)}
+      />
+    );
+  }
+
+  function selectPrimary(id: string | null) {
+    onChange({
+      ...draft,
+      primaryModelId: id,
+      fallbackModelIds: id ? fallbackModelIds.filter((item) => item !== id) : [],
+    });
+  }
+
+  function moveFallback(index: number, delta: -1 | 1) {
+    const next = [...fallbackModelIds];
+    const target = index + delta;
+    [next[index], next[target]] = [next[target], next[index]];
+    onChange({ ...draft, fallbackModelIds: next });
+  }
+
+  return (
+    <>
+      <div className="grid grid-cols-1 gap-2 px-4 py-3 md:grid-cols-[120px_minmax(0,1fr)] md:items-center">
+        <label htmlFor={`scene-primary-${scene.sceneKey}`} className="font-medium text-slate-700">
+          主模型
+        </label>
+        <div className="min-w-0 max-w-xl space-y-1">
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              id={`scene-primary-${scene.sceneKey}`}
+              aria-label={`${scene.label} ${primaryAction}`}
+              aria-describedby={`scene-primary-value-${scene.sceneKey}`}
+              aria-haspopup="dialog"
+              disabled={triggerDisabled}
+              onClick={() => void open('primary')}
+              className="flex min-h-11 min-w-0 flex-1 items-center gap-3 rounded-md px-2 py-1 text-left hover:bg-slate-50 focus-visible:outline-indigo-500 enabled:cursor-pointer disabled:opacity-60"
+            >
+              <span
+                id={`scene-primary-value-${scene.sceneKey}`}
+                className="flex min-w-0 flex-1 text-slate-500"
+              >
+                {primaryModelId ? modelLabel(primaryModelId) : '未绑定主模型'}
+              </span>
+              <span className="shrink-0 font-medium text-indigo-700">{primaryAction}</span>
+            </button>
+            {primaryModelId && (
+              <button
+                type="button"
+                aria-label={`清除 ${scene.label} 主模型及降级链`}
+                title="清除主模型及降级链"
+                disabled={disabled}
+                onClick={() => selectPrimary(null)}
+                className="shrink-0 rounded p-1 text-slate-500 hover:bg-rose-50 hover:text-rose-700 focus-visible:outline-indigo-500 enabled:cursor-pointer disabled:opacity-50"
+              >
+                <X className="size-4" />
+              </button>
+            )}
+          </div>
+          {draft.enabled && !primaryModelId && (
+            <p role="alert" className="px-2 text-[11px] font-medium text-amber-800">
+              启用场景前必须绑定主模型。
+            </p>
+          )}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2 px-4 py-3 md:grid-cols-[120px_minmax(0,1fr)] md:items-start">
+        <div className="flex items-center gap-1.5 font-medium text-slate-700 md:pt-1">
+          <span>
+            降级顺序{' '}
+            <span className="text-slate-400 tabular-nums">
+              ({fallbackModelIds.length}/{MAX_FALLBACKS})
+            </span>
+          </span>
+          <HelpTip text="主模型不可用、上游限流或服务报错时按顺序切换。超时、鉴权或参数错误时不自动重试。" />
+        </div>
+        <div className="min-w-0 max-w-xl space-y-1">
+          {fallbackModelIds.length > 0 && (
+            <ol className="divide-y divide-slate-100">
+              {fallbackModelIds.map((id, index) => (
+                <li key={id} className="flex items-center gap-2 px-2 py-1.5 hover:bg-slate-50">
+                  <span className="w-4 shrink-0 tabular-nums text-slate-400">{index + 1}.</span>
+                  {modelLabel(id)}
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <button
+                      type="button"
+                      aria-label={`上移降级模型 ${id}`}
+                      disabled={disabled || index === 0}
+                      onClick={() => moveFallback(index, -1)}
+                      className="rounded p-1 text-slate-500 hover:bg-slate-100 focus-visible:outline-indigo-500 enabled:cursor-pointer disabled:opacity-30"
+                    >
+                      <ArrowUp className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`下移降级模型 ${id}`}
+                      disabled={disabled || index === fallbackModelIds.length - 1}
+                      onClick={() => moveFallback(index, 1)}
+                      className="rounded p-1 text-slate-500 hover:bg-slate-100 focus-visible:outline-indigo-500 enabled:cursor-pointer disabled:opacity-30"
+                    >
+                      <ArrowDown className="size-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`移除降级模型 ${id}`}
+                      disabled={disabled}
+                      onClick={() =>
+                        onChange({
+                          ...draft,
+                          fallbackModelIds: fallbackModelIds.filter((item) => item !== id),
+                        })
+                      }
+                      className="rounded p-1 text-slate-400 hover:bg-rose-50 hover:text-rose-600 focus-visible:outline-indigo-500 enabled:cursor-pointer disabled:opacity-30"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ol>
+          )}
+          {primaryModelId && fallbackModelIds.length < MAX_FALLBACKS && (
+            <button
+              type="button"
+              aria-label={`${scene.label} 添加降级模型`}
+              aria-haspopup="dialog"
+              disabled={triggerDisabled}
+              onClick={() => void open('fallback')}
+              className="rounded-md px-2 py-1 font-medium text-indigo-700 hover:bg-indigo-50 focus-visible:outline-indigo-500 enabled:cursor-pointer disabled:opacity-50"
+            >
+              + 添加降级模型
+            </button>
+          )}
+        </div>
+      </div>
+
+      {picker && (
+        <SceneImageModelPicker
+          models={models}
+          excludedIds={
+            picker.target === 'fallback' && primaryModelId
+              ? [primaryModelId, ...fallbackModelIds]
+              : undefined
+          }
+          loading={picker.loading}
+          error={picker.error}
+          onRetry={() => void open(picker.target)}
+          onClose={close}
+          onSelect={(id) => {
+            if (picker.target === 'primary') selectPrimary(id);
+            else onChange({ ...draft, fallbackModelIds: [...fallbackModelIds, id] });
+            close();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
 interface SceneBindingCardProps {
   scene: AdminDynamicSceneView;
-  allModels: AdminModelItem[];
+  models: SceneCatalog | null;
+  onLoaded: (models: SceneCatalog) => void;
   onSaved: (updated: AdminDynamicSceneView) => void;
   onRefresh: () => Promise<void>;
+  refreshing: boolean;
   onOpenRevisions?: (targetId: string) => void;
 }
 
 function SceneBindingCard({
   scene,
-  allModels,
+  models,
+  onLoaded,
   onSaved,
   onRefresh,
+  refreshing,
   onOpenRevisions,
 }: SceneBindingCardProps) {
   const [draft, setDraft] = useState<SceneDraft>(() => sceneDraftFromView(scene));
@@ -107,88 +269,17 @@ function SceneBindingCard({
   useEffect(() => {
     setDraft(sceneDraftFromView(scene));
     setConflict(false);
+    setError(null);
   }, [scene]);
-
-  const eligibleIds = new Set(scene.eligibleModelIds);
-  const candidates = allModels.filter((item) => eligibleIds.has(item.rawModelId));
-  const modelMap = new Map(allModels.map((item) => [item.rawModelId, item]));
-  const stateMap = new Map<string, AdminDynamicSceneModelState>(
-    scene.modelStates.map((st) => [st.rawModelId, st]),
-  );
-
-  const primaryOptions =
-    draft.primaryModelId && !eligibleIds.has(draft.primaryModelId)
-      ? [
-          ...(modelMap.get(draft.primaryModelId) ? [modelMap.get(draft.primaryModelId)!] : []),
-          ...candidates,
-        ]
-      : candidates;
-
-  const availableForFallback = candidates.filter(
-    (c) => c.rawModelId !== draft.primaryModelId && !draft.fallbackModelIds.includes(c.rawModelId),
-  );
 
   const dirty = isDraftDirty(scene, draft);
   const missingPrimaryWhileEnabled = draft.enabled && !draft.primaryModelId;
 
-  const getModelIssue = (
-    rawModelId: string,
-  ): { unavailable?: string; upstreamMissing: boolean } => {
-    const model = modelMap.get(rawModelId);
-    const savedState = stateMap.get(rawModelId);
-    const origin = model?.originSource ?? savedState?.originSource ?? null;
-    const inLatestProbe = model ? model.inLatestProbe : (savedState?.inLatestProbe ?? false);
-    return {
-      unavailable: eligibleIds.has(rawModelId)
-        ? undefined
-        : readableUnavailableReason(savedState?.reason),
-      upstreamMissing:
-        origin !== 'admin-manual' && Boolean(model?.inBenchmarkCatalog) && !inLatestProbe,
-    };
-  };
-
-  const handlePrimaryChange = (nextId: string) => {
-    const primaryModelId = nextId || null;
-    setDraft((prev) => ({
-      ...prev,
-      primaryModelId,
-      fallbackModelIds: primaryModelId
-        ? prev.fallbackModelIds.filter((id) => id !== primaryModelId)
-        : [],
-    }));
+  function edit(next: SceneDraft) {
+    setDraft(next);
     setSavedNotice(false);
-    setError(null);
-  };
-
-  const handleAddFallback = (modelId: string) => {
-    if (!modelId || draft.fallbackModelIds.length >= MAX_FALLBACKS) return;
-    if (modelId === draft.primaryModelId || draft.fallbackModelIds.includes(modelId)) return;
-    setDraft((prev) => ({
-      ...prev,
-      fallbackModelIds: [...prev.fallbackModelIds, modelId],
-    }));
-    setSavedNotice(false);
-  };
-
-  const moveFallback = (index: number, delta: -1 | 1) => {
-    const target = index + delta;
-    if (target < 0 || target >= draft.fallbackModelIds.length) return;
-    setDraft((prev) => {
-      const next = [...prev.fallbackModelIds];
-      const [moved] = next.splice(index, 1);
-      next.splice(target, 0, moved!);
-      return { ...prev, fallbackModelIds: next };
-    });
-    setSavedNotice(false);
-  };
-
-  const removeFallback = (id: string) => {
-    setDraft((prev) => ({
-      ...prev,
-      fallbackModelIds: prev.fallbackModelIds.filter((item) => item !== id),
-    }));
-    setSavedNotice(false);
-  };
+    if (!conflict) setError(null);
+  }
 
   const handleSave = async () => {
     if (saving || missingPrimaryWhileEnabled) return;
@@ -209,40 +300,26 @@ function SceneBindingCard({
       if (err instanceof ApiClientError && err.code === 'SETTINGS_CONFLICT') {
         setConflict(true);
       }
-      setError(catalogErrorMessage(err, '保存场景配置失败'));
+      setError(sceneErrorMessage(err, '保存场景配置失败'));
     } finally {
       setSaving(false);
     }
   };
 
-  const primaryIssue = draft.primaryModelId ? getModelIssue(draft.primaryModelId) : null;
-
   return (
     <article
       aria-labelledby={`scene-title-${scene.sceneKey}`}
-      className="rounded-xl border border-slate-200 bg-white divide-y divide-slate-100 text-xs"
+      className="divide-y divide-slate-100 rounded-xl border border-slate-200 bg-white text-xs"
     >
-      {/* Card Header */}
-      <div className="px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2 min-w-0">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
           <h3
             id={`scene-title-${scene.sceneKey}`}
-            title={`${scene.sceneKey} · ${scene.requiredOperation}`}
-            className="text-sm font-semibold text-slate-900"
+            title={scene.label}
+            className="truncate text-sm font-semibold text-slate-900"
           >
             {scene.label}
           </h3>
-          <span title={scene.requiredOperation} className="text-slate-500">
-            · {OPERATION_LABELS[scene.requiredOperation]}
-          </span>
-          {scene.consumerStatus !== 'active' && (
-            <span
-              title="业务调用端尚未接入该场景，可提前完成模型绑定"
-              className="px-1.5 py-0.5 rounded border border-amber-200 bg-amber-50 text-amber-800 text-[11px]"
-            >
-              待业务接入
-            </span>
-          )}
           {savedNotice && !dirty && (
             <span role="status" className="inline-flex items-center gap-1 text-emerald-700">
               <Check className="h-3.5 w-3.5" /> 已保存
@@ -265,11 +342,8 @@ function SceneBindingCard({
               type="checkbox"
               aria-label={`启用 ${scene.label}`}
               checked={draft.enabled}
-              disabled={saving}
-              onChange={(e) => {
-                setDraft((prev) => ({ ...prev, enabled: e.target.checked }));
-                setSavedNotice(false);
-              }}
+              disabled={saving || refreshing}
+              onChange={(event) => edit({ ...draft, enabled: event.target.checked })}
               className="h-4 w-4 rounded border-slate-300 text-indigo-600"
             />
             {draft.enabled ? '已启用' : '未启用'}
@@ -289,6 +363,7 @@ function SceneBindingCard({
           {conflict && (
             <button
               type="button"
+              disabled={refreshing}
               onClick={() => void onRefresh()}
               className="px-2.5 py-1 rounded bg-white border border-rose-300 text-rose-700 hover:bg-rose-50 font-medium cursor-pointer"
             >
@@ -298,174 +373,24 @@ function SceneBindingCard({
         </div>
       )}
 
-      {/* Primary Model Row */}
-      <div className="px-4 py-3 grid grid-cols-1 md:grid-cols-[120px_1fr] gap-2 md:items-center">
-        <label htmlFor={`scene-primary-${scene.sceneKey}`} className="font-medium text-slate-700">
-          主模型
-        </label>
-        <div className="space-y-1.5 min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <select
-              id={`scene-primary-${scene.sceneKey}`}
-              aria-label={`${scene.label} 主模型`}
-              value={draft.primaryModelId ?? ''}
-              disabled={saving}
-              onChange={(e) => handlePrimaryChange(e.target.value)}
-              className="w-full max-w-xl rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-800 outline-none focus:border-indigo-500 truncate"
-            >
-              <option value="">
-                {primaryOptions.length > 0 ? '未绑定主模型' : '暂无可用候选模型'}
-              </option>
-              {draft.primaryModelId &&
-                !primaryOptions.some((item) => item.rawModelId === draft.primaryModelId) && (
-                  <option value={draft.primaryModelId}>
-                    {draft.primaryModelId} (不在当前目录)
-                  </option>
-                )}
-              {primaryOptions.map((item) => (
-                <option key={item.rawModelId} value={item.rawModelId}>
-                  {formatCandidateOption(item)}
-                </option>
-              ))}
-            </select>
-            {primaryIssue?.unavailable && (
-              <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-700 font-medium">
-                {primaryIssue.unavailable}
-              </span>
-            )}
-            {primaryIssue?.upstreamMissing && (
-              <span className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 font-medium">
-                上游已消失
-              </span>
-            )}
-          </div>
-          {missingPrimaryWhileEnabled && (
-            <p role="alert" className="text-[11px] font-medium text-amber-800">
-              启用场景前必须绑定一个就绪的主模型。
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Fallback Chain Row */}
-      <div className="px-4 py-3 grid grid-cols-1 md:grid-cols-[120px_1fr] gap-2 md:items-start">
-        <div className="flex items-center gap-1.5 font-medium text-slate-700 md:pt-1">
-          <span>
-            降级顺序{' '}
-            <span className="text-slate-400 tabular-nums">
-              ({draft.fallbackModelIds.length}/{MAX_FALLBACKS})
-            </span>
-          </span>
-          <HelpTip text="主模型不可用或上游限流、服务报错时按顺序切换；超时或鉴权/参数错误不自动重试" />
-        </div>
-
-        <div className="space-y-2 min-w-0 max-w-xl">
-          {draft.fallbackModelIds.length > 0 && (
-            <ol className="divide-y divide-slate-100 rounded-lg border border-slate-200">
-              {draft.fallbackModelIds.map((id, index) => {
-                const model = modelMap.get(id);
-                const savedState = stateMap.get(id);
-                const origin = originShortLabel(
-                  model?.originSource ?? savedState?.originSource ?? null,
-                );
-                const vis = (model ? model.policy.userVisible : savedState?.userVisible)
-                  ? '公开'
-                  : '隐藏';
-                const issue = getModelIssue(id);
-                return (
-                  <li
-                    key={id}
-                    className="px-2.5 py-1.5 flex items-center justify-between gap-2 hover:bg-slate-50"
-                  >
-                    <div className="min-w-0 flex items-center gap-2">
-                      <span className="font-mono text-slate-400 tabular-nums w-4 shrink-0">
-                        {index + 1}.
-                      </span>
-                      <span className="font-mono text-slate-900 truncate" title={id}>
-                        {id}
-                      </span>
-                      <span className="text-[11px] text-slate-500 shrink-0">
-                        {origin} · {vis}
-                      </span>
-                      {issue.unavailable && (
-                        <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 text-[10px] font-medium shrink-0">
-                          {issue.unavailable}
-                        </span>
-                      )}
-                      {issue.upstreamMissing && (
-                        <span className="px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 text-[10px] shrink-0">
-                          上游已消失
-                        </span>
-                      )}
-                    </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
-                      <button
-                        type="button"
-                        aria-label={`上移降级模型 ${id}`}
-                        disabled={saving || index === 0}
-                        onClick={() => moveFallback(index, -1)}
-                        className="p-1 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowUp className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`下移降级模型 ${id}`}
-                        disabled={saving || index === draft.fallbackModelIds.length - 1}
-                        onClick={() => moveFallback(index, 1)}
-                        className="p-1 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-30 cursor-pointer"
-                      >
-                        <ArrowDown className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`移除降级模型 ${id}`}
-                        disabled={saving}
-                        onClick={() => removeFallback(id)}
-                        className="p-1 rounded text-slate-400 hover:text-rose-600 hover:bg-rose-50 disabled:opacity-30 cursor-pointer"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-
-          {draft.fallbackModelIds.length < MAX_FALLBACKS && (
-            <select
-              aria-label={`${scene.label} 添加降级模型`}
-              value=""
-              disabled={saving || !draft.primaryModelId || availableForFallback.length === 0}
-              onChange={(e) => handleAddFallback(e.target.value)}
-              className="w-full rounded-lg border border-dashed border-slate-300 bg-white px-2.5 py-1.5 font-mono text-slate-600 disabled:bg-slate-50 disabled:text-slate-400 outline-none focus:border-indigo-500"
-            >
-              <option value="">
-                {!draft.primaryModelId
-                  ? '请先选择主模型'
-                  : availableForFallback.length === 0
-                    ? '暂无更多可添加的降级模型'
-                    : '+ 选择模型加入降级链…'}
-              </option>
-              {availableForFallback.map((item) => (
-                <option key={item.rawModelId} value={item.rawModelId}>
-                  {formatCandidateOption(item)}
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      </div>
+      <SceneModelFields
+        scene={scene}
+        draft={draft}
+        models={models}
+        onLoaded={onLoaded}
+        disabled={saving || refreshing}
+        onChange={edit}
+      />
 
       {/* Dirty-only Save Bar */}
       {(dirty || saving) && (
         <div className="px-4 py-2.5 bg-slate-50/70 flex items-center justify-end gap-2">
           <button
             type="button"
-            disabled={saving}
+            disabled={saving || refreshing}
             onClick={() => {
               setDraft(sceneDraftFromView(scene));
+              setConflict(false);
               setError(null);
             }}
             className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white text-slate-600 hover:bg-slate-50 cursor-pointer disabled:opacity-50"
@@ -474,7 +399,7 @@ function SceneBindingCard({
           </button>
           <button
             type="button"
-            disabled={saving || missingPrimaryWhileEnabled}
+            disabled={saving || refreshing || missingPrimaryWhileEnabled}
             onClick={() => void handleSave()}
             className="px-3.5 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-40 text-white font-medium cursor-pointer"
           >
@@ -489,6 +414,7 @@ function SceneBindingCard({
 export function DynamicModelsPage({ onOpenRevisions }: DynamicModelsPageProps) {
   const [scenes, setScenes] = useState<AdminDynamicSceneView[]>([]);
   const [allModels, setAllModels] = useState<AdminModelItem[] | null>(null);
+  const [sceneModels, setSceneModels] = useState<SceneCatalog | null>(null);
   const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -505,12 +431,18 @@ export function DynamicModelsPage({ onOpenRevisions }: DynamicModelsPageProps) {
       adminApi.listModels(),
     ]);
     if (scenesResult.status === 'fulfilled') {
-      setScenes(scenesResult.value.items);
+      // 首次可单独展示场景，刷新目录失败时保留原场景和对应的未保存草稿。
+      setScenes((current) =>
+        modelsResult.status === 'rejected' && current.length > 0
+          ? current
+          : scenesResult.value.items,
+      );
     } else {
-      setError(catalogErrorMessage(scenesResult.reason, '加载垂直业务配置失败'));
+      setError(sceneErrorMessage(scenesResult.reason, '加载垂直业务配置失败'));
     }
     if (modelsResult.status === 'fulfilled') {
       setAllModels(modelsResult.value.items);
+      setSceneModels(sceneCatalog(modelsResult.value.items));
       setPlatformDefaults(modelsResult.value.platformDefaults ?? null);
     } else {
       setCatalogError(catalogErrorMessage(modelsResult.reason, '加载模型目录失败'));
@@ -556,7 +488,7 @@ export function DynamicModelsPage({ onOpenRevisions }: DynamicModelsPageProps) {
               垂直业务场景{' '}
               <span className="text-slate-400 font-normal tabular-nums">({scenes.length})</span>
             </h2>
-            <HelpTip text="可绑定基础模型或手动模型（允许 C 端隐藏模型）；未启用或无可用候选时直接失败，不回退平台默认" />
+            <HelpTip text="可选择已启用图片路由的公开或隐藏模型。场景未启用或没有可用模型时不会回退到平台默认模型。" />
           </div>
           <button
             type="button"
@@ -591,7 +523,9 @@ export function DynamicModelsPage({ onOpenRevisions }: DynamicModelsPageProps) {
               <SceneBindingCard
                 key={scene.sceneKey}
                 scene={scene}
-                allModels={allModels ?? []}
+                models={sceneModels}
+                onLoaded={setSceneModels}
+                refreshing={loading}
                 onSaved={(updated) =>
                   setScenes((prev) =>
                     prev.map((item) => (item.sceneKey === updated.sceneKey ? updated : item)),
