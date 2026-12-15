@@ -922,7 +922,6 @@ describe('adminApi', () => {
       revision: 1,
       primaryModelId: 'internal-edit',
       fallbackModelIds: ['masked-edit-fallback'],
-      eligibleModelIds: ['internal-edit', 'masked-edit-fallback'],
       modelStates: [],
       updatedBy: 'admin',
       updatedAt: '2026-12-07T00:00:00.000Z',
@@ -930,7 +929,6 @@ describe('adminApi', () => {
     const updated = {
       ...sceneItem,
       revision: 2,
-      eligibleModelIds: ['internal-edit', 'masked-edit-fallback', 'masked-edit-new'],
     };
     const fetchMock = vi
       .fn<typeof fetch>()

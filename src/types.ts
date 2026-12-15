@@ -208,7 +208,6 @@ export interface AdminDynamicSceneView {
   revision: number;
   primaryModelId: string | null;
   fallbackModelIds: string[];
-  eligibleModelIds: string[];
   modelStates: AdminDynamicSceneModelState[];
   updatedBy: string | null;
   updatedAt: string | null;
