@@ -192,8 +192,6 @@ export function specsWorkspace(items: AdminModelItem[], page = { loading: false 
         onRefreshTemplates: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
         onNotice,
         onError: vi.fn(),
-        batchJsonOpen: false,
-        onBatchJsonOpenChange: vi.fn(),
       }),
     );
   return { view, onNotice, onRefreshAll };

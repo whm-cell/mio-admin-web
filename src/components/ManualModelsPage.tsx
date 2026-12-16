@@ -10,7 +10,7 @@ import type {
 } from '../types';
 import { catalogErrorMessage, CreateModelModal } from './CreateModelModal';
 import { ModelTableWorkspace } from './ModelTableWorkspace';
-import { CatalogMenu } from './PlatformDefaultsCard';
+import { ModelJsonMenu } from './ModelJsonMenu';
 
 const EMPTY_DRIVERS: TemplatesListResponse['drivers'] = {
   chat: [],
@@ -47,7 +47,6 @@ export function ManualModelsPage({
   const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
-  const [batchJsonOpen, setBatchJsonOpen] = useState(false);
   const catalogRequest = useRef(0);
 
   const loadTemplates = useCallback(async () => {
@@ -116,9 +115,14 @@ export function ManualModelsPage({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
           </button>
-          <CatalogMenu
-            label="更多操作"
-            items={[{ label: '批量导入/导出路由 JSON', onSelect: () => setBatchJsonOpen(true) }]}
+          <ModelJsonMenu
+            allModels={allModels}
+            loading={loading}
+            fullCatalogError={fullCatalogError}
+            onPublished={(message) => {
+              setNotice(message);
+              void loadAll();
+            }}
           />
         </div>
       </div>
@@ -155,8 +159,6 @@ export function ManualModelsPage({
         onError={(msg) => setError(msg)}
         onJumpToOtherScope={onJumpToOneLink}
         onOpenRevisions={onOpenRevisions}
-        batchJsonOpen={batchJsonOpen}
-        onBatchJsonOpenChange={setBatchJsonOpen}
       />
 
       {createOpen && (

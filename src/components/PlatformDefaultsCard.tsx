@@ -1,3 +1,4 @@
+import { routeFormatsSummary } from './inputMediaFormats';
 import { Ellipsis, Eye, EyeOff } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { CSSProperties, KeyboardEvent } from 'react';
@@ -343,6 +344,7 @@ function imageDetails(route: AdminModelItem['imageRoute']) {
           `输出 n≤${Number(params?.maxN ?? 1)}`,
           `参考图≤${Number(params?.maxReferenceImages ?? 0)}张`,
           format,
+          routeFormatsSummary(route, 'image.generate'),
         ]
           .filter(Boolean)
           .join(' · ')
@@ -369,6 +371,7 @@ function routeSummaries(item: AdminModelItem): RouteSummary[] {
         `maxTokens=${String(tokenBudget)}`,
         compact && `ctx=${compact}`,
         `输入=${input}`,
+        routeFormatsSummary(item.chatRoute, 'chat'),
       ]
         .filter(Boolean)
         .join(' · '),
@@ -389,6 +392,7 @@ function routeSummaries(item: AdminModelItem): RouteSummary[] {
       details: [
         item.videoRouteMeta.driver,
         modes && `模式 ${modes}`,
+        routeFormatsSummary(item.videoRoute, 'video.generate'),
         Array.isArray(resolutions) && resolutions.length && `分辨率 ${resolutions.join('/')}`,
       ]
         .filter(Boolean)
@@ -402,7 +406,12 @@ function routeSummaries(item: AdminModelItem): RouteSummary[] {
           ? '配音 TTS'
           : OPERATION_LABELS[audio.operation],
       meta: audio,
-      details: `${String(audio.route.driver)} · ${String(audio.route.submitPath)} · ${audio.verifiedUserCount} 账号实测`,
+      details: [
+        `${String(audio.route.driver)} · ${String(audio.route.submitPath)} · ${audio.verifiedUserCount} 账号实测`,
+        routeFormatsSummary(audio.route, audio.operation),
+      ]
+        .filter(Boolean)
+        .join(' · '),
     });
   }
   return summaries;

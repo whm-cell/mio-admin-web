@@ -184,3 +184,19 @@ export function fetchFeedback(item: InputFormatFetchItem) {
     }
   }
 }
+
+export function formatsSummary(formats: InputMediaFormats | null, operation: ProviderOperation) {
+  if (!formats) return '';
+  return mediaKinds
+    .flatMap((kind) => {
+      const values = formats[kind];
+      if (!values.length) return [];
+      const label = operation === 'audio.clone' ? '样本' : '输入' + mediaLabels[kind];
+      return [label + ' ' + values.map(formatName).join('/')];
+    })
+    .join(' · ');
+}
+
+export function routeFormatsSummary(route: Fields | null, operation: ProviderOperation) {
+  return formatsSummary(declaredFormats(route, operation), operation);
+}
