@@ -1,5 +1,6 @@
 import type { parseRouteJson } from '../api';
 import type { ProviderOperation, TemplatesListResponse } from '../types';
+import { emptyInputFormats, sampleInputs } from './inputMediaFormats';
 import { readChatContextWindow } from './chatContextWindow';
 
 export type RouteDraft = ReturnType<typeof parseRouteJson>;
@@ -186,6 +187,7 @@ export function createEmptyVideoParameters(): Record<string, unknown> {
     maxImages: 0,
     maxVideos: 0,
     maxAudios: 0,
+    allowedInputMedia: emptyInputFormats(),
     maxInputs: 0,
     maxSubjects: 0,
     maxSubjectImages: 0,
@@ -199,7 +201,7 @@ export function createEmptyVideoParameters(): Record<string, unknown> {
   };
 }
 
-export function createDefaultAudioParamSpec(): Record<string, unknown> {
+export function createDefaultAudioParamSpec(operation: ProviderOperation): Record<string, unknown> {
   return {
     speed: { min: 0.5, max: 2, default: 1 },
     volume: { min: 0.01, max: 10, default: 1 },
@@ -208,6 +210,7 @@ export function createDefaultAudioParamSpec(): Record<string, unknown> {
     defaultFormat: 'mp3',
     textMaxCodePoints: 10000,
     textMaxBytes: 81920,
+    ...(operation === 'audio.clone' ? { allowedSampleTypes: [...sampleInputs] } : {}),
     sampleMaxBytes: 20971520,
     sampleMinSeconds: 10,
     sampleMaxSeconds: 300,
@@ -320,6 +323,7 @@ export function createScaffoldRoute(
         allowCustomDimensions: false,
         maxReferenceImages: 0,
         allowGenerateReferences: false,
+        allowedInputImageTypes: [],
         allowMaskPng: false,
         allowOutpaintGeometry: false,
         allowedQualities: [],
@@ -369,7 +373,7 @@ export function createScaffoldRoute(
     vendor: spec.vendor,
     driver: spec.driver,
     submitPath: spec.submitPath,
-    paramSpec: operation === 'audio.voices.list' ? {} : createDefaultAudioParamSpec(),
+    paramSpec: operation === 'audio.voices.list' ? {} : createDefaultAudioParamSpec(operation),
     requestDefaults: {},
     outputSpec: {},
     capabilityMetadata: {},

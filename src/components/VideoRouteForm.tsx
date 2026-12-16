@@ -1,3 +1,6 @@
+import { normalizeInputFormats } from './inputMediaFormats';
+import { InputMediaFormatsField } from './InputMediaFormatsField';
+import type { RouteDraftPull } from './RouteDraftPullAction';
 import type { RouteDraft } from './routeFormHelpers';
 import {
   createEmptyVideoParameters,
@@ -10,6 +13,7 @@ import {
 
 interface VideoRouteFormProps {
   routeDraft: RouteDraft;
+  formatPull?: RouteDraftPull;
   drivers: string[];
   onChange: (next: RouteDraft) => void;
 }
@@ -24,7 +28,7 @@ const NUMERIC_LIMIT_FIELDS = [
   { key: 'maxSubjectImages', label: '单主体图数', min: 0, max: 50 },
 ] as const;
 
-export function VideoRouteForm({ routeDraft, drivers, onChange }: VideoRouteFormProps) {
+export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: VideoRouteFormProps) {
   const driverValue = String(routeDraft.driver ?? '');
   const driverOptions =
     driverValue && !drivers.includes(driverValue) ? [driverValue, ...drivers] : drivers;
@@ -43,16 +47,18 @@ export function VideoRouteForm({ routeDraft, drivers, onChange }: VideoRouteForm
 
   const updateVideoSpec = (nextParamSpec: Record<string, unknown>, nextModes?: string[]) => {
     const modes = nextModes ?? supportedModes;
-    onChange({
-      ...routeDraft,
-      classification: 'video',
-      requestDefaults: {},
-      outputSpec: {},
-      paramSpec: nextParamSpec,
-      capabilityMetadata: {
-        video: { modes, cancellation: { supported: false } },
-      },
-    });
+    onChange(
+      normalizeInputFormats({
+        ...routeDraft,
+        classification: 'video',
+        requestDefaults: {},
+        outputSpec: {},
+        paramSpec: nextParamSpec,
+        capabilityMetadata: {
+          video: { modes, cancellation: { supported: false } },
+        },
+      }),
+    );
   };
 
   const handleDriverChange = (nextDriver: string) => {
@@ -200,7 +206,6 @@ export function VideoRouteForm({ routeDraft, drivers, onChange }: VideoRouteForm
         </div>
       </div>
 
-      {/* Parameters Toggle & 17 Fields */}
       <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-3">
         <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
           <input
@@ -222,156 +227,176 @@ export function VideoRouteForm({ routeDraft, drivers, onChange }: VideoRouteForm
 
         {parameters && (
           <div className="space-y-3 pt-2 border-t border-slate-200/80">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  允许画幅比例（逗号分隔）
-                </label>
-                <input
-                  type="text"
-                  value={Array.isArray(parameters.ratios) ? parameters.ratios.join(', ') : ''}
-                  onChange={(e) => updateParams({ ratios: splitCsvTokens(e.target.value) })}
-                  placeholder="如 16:9, 9:16, 1:1"
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  允许分辨率（逗号分隔）
-                </label>
-                <input
-                  type="text"
-                  value={
-                    Array.isArray(parameters.resolutions) ? parameters.resolutions.join(', ') : ''
-                  }
-                  onChange={(e) => updateParams({ resolutions: splitCsvTokens(e.target.value) })}
-                  placeholder="如 720p, 1080p"
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  允许时长（秒，逗号分隔）
-                </label>
-                <input
-                  type="text"
-                  value={Array.isArray(parameters.durations) ? parameters.durations.join(', ') : ''}
-                  onChange={(e) => updateParams({ durations: parsePositiveIntCsv(e.target.value) })}
-                  placeholder="如 5, 10"
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-                />
-              </div>
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">
-                  参考模式专属时长（可留空）
-                </label>
-                <input
-                  type="text"
-                  value={
-                    Array.isArray(parameters.referenceDurations)
-                      ? parameters.referenceDurations.join(', ')
-                      : ''
-                  }
-                  onChange={(e) =>
-                    updateParams({ referenceDurations: parsePositiveIntCsv(e.target.value) })
-                  }
-                  placeholder="留空复用允许时长"
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {NUMERIC_LIMIT_FIELDS.map(({ key, label, min, max }) => (
-                <div key={key}>
-                  <label className="block font-medium text-slate-700 mb-1">{label}</label>
-                  <input
-                    type="number"
-                    min={min}
-                    max={max}
-                    value={Number(parameters[key] ?? 0)}
-                    onChange={(e) => {
-                      const val = Number(e.target.value);
-                      if (Number.isSafeInteger(val) && val >= min && val <= max) {
-                        updateParams({ [key]: val });
-                      }
-                    }}
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
-                  />
-                </div>
-              ))}
-              <div>
-                <label className="block font-medium text-slate-700 mb-1">音频预设</label>
-                <input
-                  type="text"
-                  value={
-                    Array.isArray(parameters.audioSettings)
-                      ? parameters.audioSettings.join(', ')
-                      : ''
-                  }
-                  onChange={(e) => updateParams({ audioSettings: splitCsvTokens(e.target.value) })}
-                  placeholder="留空或逗号分隔"
-                  className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-4 pt-1">
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(parameters.generateAudio)}
-                  onChange={(e) =>
-                    updateParams({
-                      generateAudio: e.target.checked,
-                      ...(e.target.checked ? {} : { offPeak: false }),
-                    })
-                  }
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                />
-                <span>支持同步生成音频</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(parameters.watermark)}
-                  onChange={(e) => updateParams({ watermark: e.target.checked })}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                />
-                <span>支持水印开关</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  disabled={!parameters.generateAudio}
-                  checked={Boolean(parameters.offPeak)}
-                  onChange={(e) => updateParams({ offPeak: e.target.checked })}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600 disabled:opacity-40"
-                />
-                <span>支持错峰队列（需开启音频）</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(parameters.requiresResolution)}
-                  onChange={(e) => updateParams({ requiresResolution: e.target.checked })}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                />
-                <span>调用必传分辨率</span>
-              </label>
-              <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={Boolean(parameters.referenceAudioRequiresVisual)}
-                  onChange={(e) => updateParams({ referenceAudioRequiresVisual: e.target.checked })}
-                  className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-                />
-                <span>参考音频需配合视觉素材</span>
-              </label>
-            </div>
+            <VideoParameterFields
+              parameters={parameters}
+              updateParams={updateParams}
+              routeDraft={routeDraft}
+              onChange={onChange}
+              formatPull={formatPull}
+            />
           </div>
         )}
       </div>
     </div>
+  );
+}
+
+function VideoParameterFields({
+  parameters,
+  updateParams,
+  routeDraft,
+  onChange,
+  formatPull,
+}: Omit<VideoRouteFormProps, 'drivers'> & {
+  parameters: Record<string, unknown>;
+  updateParams: (patch: Record<string, unknown>) => void;
+}) {
+  return (
+    <>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">允许画幅比例（逗号分隔）</label>
+          <input
+            type="text"
+            value={Array.isArray(parameters.ratios) ? parameters.ratios.join(', ') : ''}
+            onChange={(e) => updateParams({ ratios: splitCsvTokens(e.target.value) })}
+            placeholder="如 16:9, 9:16, 1:1"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          />
+        </div>
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">允许分辨率（逗号分隔）</label>
+          <input
+            type="text"
+            value={Array.isArray(parameters.resolutions) ? parameters.resolutions.join(', ') : ''}
+            onChange={(e) => updateParams({ resolutions: splitCsvTokens(e.target.value) })}
+            placeholder="如 720p, 1080p"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          />
+        </div>
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">允许时长（秒，逗号分隔）</label>
+          <input
+            type="text"
+            value={Array.isArray(parameters.durations) ? parameters.durations.join(', ') : ''}
+            onChange={(e) => updateParams({ durations: parsePositiveIntCsv(e.target.value) })}
+            placeholder="如 5, 10"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          />
+        </div>
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">
+            参考模式专属时长（可留空）
+          </label>
+          <input
+            type="text"
+            value={
+              Array.isArray(parameters.referenceDurations)
+                ? parameters.referenceDurations.join(', ')
+                : ''
+            }
+            onChange={(e) =>
+              updateParams({ referenceDurations: parsePositiveIntCsv(e.target.value) })
+            }
+            placeholder="留空复用允许时长"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          />
+        </div>
+      </div>
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {NUMERIC_LIMIT_FIELDS.map(({ key, label, min, max }) => (
+          <div key={key}>
+            <label className="block font-medium text-slate-700 mb-1">{label}</label>
+            <input
+              type="number"
+              aria-label={label}
+              min={min}
+              max={max}
+              value={Number(parameters[key] ?? 0)}
+              onChange={(e) => {
+                const val = Number(e.target.value);
+                if (Number.isSafeInteger(val) && val >= min && val <= max) {
+                  const mediaLimit =
+                    key === 'maxImages' || key === 'maxVideos' || key === 'maxAudios';
+                  updateParams({
+                    [key]: val,
+                    ...(mediaLimit && val > Number(parameters.maxInputs ?? 0)
+                      ? { maxInputs: val }
+                      : {}),
+                  });
+                }
+              }}
+              className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+            />
+          </div>
+        ))}
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">音频预设</label>
+          <input
+            type="text"
+            value={
+              Array.isArray(parameters.audioSettings) ? parameters.audioSettings.join(', ') : ''
+            }
+            onChange={(e) => updateParams({ audioSettings: splitCsvTokens(e.target.value) })}
+            placeholder="留空或逗号分隔"
+            className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          />
+        </div>
+      </div>
+      <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
+      <div className="flex flex-wrap gap-4 pt-1">
+        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(parameters.generateAudio)}
+            onChange={(e) =>
+              updateParams({
+                generateAudio: e.target.checked,
+                ...(e.target.checked ? {} : { offPeak: false }),
+              })
+            }
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          <span>支持同步生成音频</span>
+        </label>
+        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(parameters.watermark)}
+            onChange={(e) => updateParams({ watermark: e.target.checked })}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          <span>支持水印开关</span>
+        </label>
+        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            disabled={!parameters.generateAudio}
+            checked={Boolean(parameters.offPeak)}
+            onChange={(e) => updateParams({ offPeak: e.target.checked })}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600 disabled:opacity-40"
+          />
+          <span>支持错峰队列（需开启音频）</span>
+        </label>
+        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(parameters.requiresResolution)}
+            onChange={(e) => updateParams({ requiresResolution: e.target.checked })}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          <span>调用必传分辨率</span>
+        </label>
+        <label className="inline-flex items-center gap-1.5 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={Boolean(parameters.referenceAudioRequiresVisual)}
+            onChange={(e) => updateParams({ referenceAudioRequiresVisual: e.target.checked })}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          <span>参考音频需配合视觉素材</span>
+        </label>
+      </div>
+    </>
   );
 }

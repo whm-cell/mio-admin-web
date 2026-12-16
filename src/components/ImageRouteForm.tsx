@@ -1,3 +1,6 @@
+import { normalizeInputFormats } from './inputMediaFormats';
+import { InputMediaFormatsField } from './InputMediaFormatsField';
+import type { RouteDraftPull } from './RouteDraftPullAction';
 import {
   deriveMatrixBounds,
   ImageResolutionMatrixEditor,
@@ -21,6 +24,7 @@ import {
 
 interface ImageRouteFormProps {
   routeDraft: RouteDraft;
+  formatPull?: RouteDraftPull;
   drivers: string[];
   dynamicUiHints: {
     sizes: string[];
@@ -145,7 +149,7 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
     delete requestDefaults.defaultSize;
   }
 
-  return {
+  return normalizeInputFormats({
     ...nextRoute,
     requestDefaults,
     paramSpec: {
@@ -164,13 +168,14 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
             }
           : null,
     },
-  };
+  });
 }
 
 export function ImageRouteForm({
   routeDraft,
   drivers,
   dynamicUiHints,
+  formatPull,
   onChange,
 }: ImageRouteFormProps) {
   const paramSpec = (routeDraft.paramSpec as Record<string, unknown> | undefined) ?? {};
@@ -178,8 +183,6 @@ export function ImageRouteForm({
   const outputSpec = (routeDraft.outputSpec as Record<string, unknown> | undefined) ?? {};
   const driverValue = String(routeDraft.driver ?? '');
   const knownDriver = isKnownImageDriver(driverValue);
-  const driverOptions =
-    driverValue && !drivers.includes(driverValue) ? [driverValue, ...drivers] : drivers;
   const supportsMatrix = driverValue === 'openai-images' || driverValue === 'volcengine-ark-images';
   const isVidu = driverValue === 'vidu-images';
   const isKling = driverValue === 'kling-images';
@@ -217,38 +220,6 @@ export function ImageRouteForm({
   const asyncSettings = {
     maxQueries: asyncSpec?.maxQueries ?? 120,
     maxAgeSeconds: asyncSpec?.maxAgeSeconds ?? 600,
-  };
-
-  const handleDriverChange = (nextDriver: string) => {
-    const nextSpec: Record<string, unknown> = { ...paramSpec };
-    const nextDefaults: Record<string, unknown> = { ...requestDefaults };
-    if (nextDriver !== 'openai-images' && nextDriver !== 'volcengine-ark-images') {
-      delete nextSpec.resolutionSizeMap;
-    }
-    if (nextDriver !== 'kling-images') {
-      delete nextDefaults.referenceFormat;
-    }
-    if (nextDriver !== 'volcengine-ark-images') {
-      delete nextDefaults.watermark;
-    }
-    delete nextDefaults.sequentialImageGeneration;
-    delete nextDefaults.stream;
-    delete nextDefaults.responseFormat;
-
-    const nextDraft: RouteDraft = {
-      ...routeDraft,
-      driver: nextDriver,
-      paramSpec: nextSpec,
-      requestDefaults: nextDefaults,
-    };
-    if (isKnownImageDriver(nextDriver)) {
-      nextDraft.submitPath = IMAGE_DRIVER_DEFAULTS[nextDriver].submitPath;
-    }
-    if (nextDriver !== 'openai-images') delete nextDraft.editPath;
-    if (nextDriver === 'volcengine-ark-images' || nextDriver === 'openai-images') {
-      delete nextDraft.queryPathTemplate;
-    }
-    updateRoute(nextDraft);
   };
 
   const updateDirectSizes = (next: string[] | null) => {
@@ -290,55 +261,7 @@ export function ImageRouteForm({
 
   return (
     <div className="space-y-4 text-xs">
-      <div className={`grid grid-cols-1 gap-3 ${isKling ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
-        <div>
-          <label className="block font-medium text-slate-700 mb-1">协议驱动</label>
-          <select
-            aria-label="协议驱动"
-            value={driverValue}
-            onChange={(e) => handleDriverChange(e.target.value)}
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-          >
-            {driverOptions.map((drv) => (
-              <option key={drv} value={drv}>
-                {drv}
-              </option>
-            ))}
-          </select>
-        </div>
-        {isKling && (
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">可灵接口模式</label>
-            <select
-              aria-label="可灵接口端点"
-              value={currentSubmitPath}
-              onChange={(e) => updateRoute({ ...routeDraft, submitPath: e.target.value })}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-            >
-              {KLING_IMAGE_ENDPOINTS.map((ep) => (
-                <option key={ep.submitPath} value={ep.submitPath}>
-                  {ep.label}
-                </option>
-              ))}
-              {currentSubmitPath && !klingEndpoint && (
-                <option value={currentSubmitPath}>自定义路径 ({currentSubmitPath})</option>
-              )}
-            </select>
-          </div>
-        )}
-        <div className="flex items-end pb-1">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={routeDraft.enabled !== false}
-              onChange={(e) => updateRoute({ ...routeDraft, enabled: e.target.checked })}
-              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-            />
-            <span className="font-medium text-slate-800">启用该平台路由</span>
-          </label>
-        </div>
-      </div>
-
+      <ImageDriverFields routeDraft={routeDraft} drivers={drivers} updateRoute={updateRoute} />
       <div className="space-y-4 pt-3 border-t border-slate-100">
         <div className={`grid grid-cols-2 gap-3 ${isVidu ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
           {!isVidu && (
@@ -417,6 +340,7 @@ export function ImageRouteForm({
           </div>
         </div>
 
+        <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
         {supportsMatrix && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="font-medium text-slate-700">分辨率与画幅配置方式</span>
@@ -483,6 +407,105 @@ export function ImageRouteForm({
           }
           onAsyncLimitChange={updateImageAsyncLimit}
         />
+      </div>
+    </div>
+  );
+}
+
+function ImageDriverFields({
+  routeDraft,
+  drivers,
+  updateRoute,
+}: Pick<ImageRouteFormProps, 'routeDraft' | 'drivers'> & {
+  updateRoute: (next: RouteDraft) => void;
+}) {
+  const driverValue = String(routeDraft.driver ?? '');
+  const isKling = driverValue === 'kling-images';
+  const currentSubmitPath = String(routeDraft.submitPath ?? '');
+  const klingEndpoint = isKling ? findKlingImageEndpoint(currentSubmitPath) : null;
+  const paramSpec = routeDraft.paramSpec as Record<string, unknown> | undefined;
+  const requestDefaults = routeDraft.requestDefaults as Record<string, unknown> | undefined;
+  const driverOptions =
+    driverValue && !drivers.includes(driverValue) ? [driverValue, ...drivers] : drivers;
+  const handleDriverChange = (nextDriver: string) => {
+    const nextSpec: Record<string, unknown> = { ...paramSpec };
+    const nextDefaults: Record<string, unknown> = { ...requestDefaults };
+    if (nextDriver !== 'openai-images' && nextDriver !== 'volcengine-ark-images') {
+      delete nextSpec.resolutionSizeMap;
+    }
+    if (nextDriver !== 'kling-images') {
+      delete nextDefaults.referenceFormat;
+    }
+    if (nextDriver !== 'volcengine-ark-images') {
+      delete nextDefaults.watermark;
+    }
+    delete nextDefaults.sequentialImageGeneration;
+    delete nextDefaults.stream;
+    delete nextDefaults.responseFormat;
+
+    const nextDraft: RouteDraft = {
+      ...routeDraft,
+      driver: nextDriver,
+      paramSpec: nextSpec,
+      requestDefaults: nextDefaults,
+    };
+    if (isKnownImageDriver(nextDriver)) {
+      nextDraft.submitPath = IMAGE_DRIVER_DEFAULTS[nextDriver].submitPath;
+    }
+    if (nextDriver !== 'openai-images') delete nextDraft.editPath;
+    if (nextDriver === 'volcengine-ark-images' || nextDriver === 'openai-images') {
+      delete nextDraft.queryPathTemplate;
+    }
+    updateRoute(nextDraft);
+  };
+
+  return (
+    <div className={`grid grid-cols-1 gap-3 ${isKling ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
+      <div>
+        <label className="block font-medium text-slate-700 mb-1">协议驱动</label>
+        <select
+          aria-label="协议驱动"
+          value={driverValue}
+          onChange={(e) => handleDriverChange(e.target.value)}
+          className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+        >
+          {driverOptions.map((drv) => (
+            <option key={drv} value={drv}>
+              {drv}
+            </option>
+          ))}
+        </select>
+      </div>
+      {isKling && (
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">可灵接口模式</label>
+          <select
+            aria-label="可灵接口端点"
+            value={currentSubmitPath}
+            onChange={(e) => updateRoute({ ...routeDraft, submitPath: e.target.value })}
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          >
+            {KLING_IMAGE_ENDPOINTS.map((ep) => (
+              <option key={ep.submitPath} value={ep.submitPath}>
+                {ep.label}
+              </option>
+            ))}
+            {currentSubmitPath && !klingEndpoint && (
+              <option value={currentSubmitPath}>自定义路径 ({currentSubmitPath})</option>
+            )}
+          </select>
+        </div>
+      )}
+      <div className="flex items-end pb-1">
+        <label className="inline-flex items-center gap-2 cursor-pointer">
+          <input
+            type="checkbox"
+            checked={routeDraft.enabled !== false}
+            onChange={(e) => updateRoute({ ...routeDraft, enabled: e.target.checked })}
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          <span className="font-medium text-slate-800">启用该平台路由</span>
+        </label>
       </div>
     </div>
   );

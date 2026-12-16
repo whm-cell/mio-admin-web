@@ -9,22 +9,17 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
-import { adminApi, parseRouteJson } from '../api';
+import { adminApi } from '../api';
+import { hasMediaInputs } from './inputMediaFormats';
+import { routeForOperation, useRouteEditor } from './useRouteEditor';
 import { PROVIDER_OPERATIONS } from '../types';
 import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
-import { readChatCapabilities } from './ChatRouteForm';
-import { normalizeImageRouteDraft } from './ImageRouteForm';
 import { OPERATION_LABELS } from './providerOperations';
 import { ModelMetadataSection, PublishDiffBox } from './RouteDrawerSections';
-import type { RouteDraft, RouteFormDrivers } from './routeFormHelpers';
-import {
-  createScaffoldRoute,
-  ensureRouteProvenance,
-  imageRouteChoices,
-  validateChatOutputBudget,
-} from './routeFormHelpers';
+import type { RouteFormDrivers } from './routeFormHelpers';
+import { imageRouteChoices } from './routeFormHelpers';
 import { RouteModalityForm } from './RouteModalityForm';
 
 interface RouteEditorDrawerProps {
@@ -37,82 +32,6 @@ interface RouteEditorDrawerProps {
   onSaved: () => void;
   onTemplateSaved: () => Promise<void>;
   onOpenRevisions?: (rawModelId: string) => void;
-}
-
-interface EditorState {
-  operation: ProviderOperation;
-  templateId: string | null;
-  mode: 'visual' | 'json';
-  route: RouteDraft | null;
-  text: string;
-}
-
-function routeForOperation(model: AdminModelItem, operation: ProviderOperation) {
-  if (operation === 'chat') return model.chatRoute;
-  if (operation === 'image.generate') return model.imageRoute;
-  if (operation === 'video.generate') return model.videoRoute;
-  return model.audioRoutes.find((item) => item.operation === operation)?.route ?? null;
-}
-
-function preferredOperation(model: AdminModelItem): ProviderOperation {
-  if (model.category === 'video') return 'video.generate';
-  if (model.category === 'voice') return model.audioRoutes[0]?.operation ?? 'audio.tts';
-  if (model.category === 'chat' && model.chatRoute) return 'chat';
-  if (model.category === 'image' && model.imageRoute) return 'image.generate';
-  if (model.videoRoute) return 'video.generate';
-  if (model.audioRoutes[0]) return model.audioRoutes[0].operation;
-  if (model.imageRoute) return 'image.generate';
-  if (model.chatRoute || model.category === 'chat') return 'chat';
-  return 'image.generate';
-}
-
-function routeFromTemplate(
-  template: RouteTemplateItem,
-  rawModelId: string,
-  draft: RouteDraft | null = null,
-): RouteDraft {
-  const route: RouteDraft = {
-    ...structuredClone(template.routeTemplate),
-    rawModelId,
-    operation: template.operation,
-  };
-  if (route.operation !== 'chat') return route;
-
-  const capabilities = readChatCapabilities(route);
-  const capacityFields = ['contextWindow', 'maxOutputTokens'];
-  const draftCapabilities = draft?.operation === 'chat' ? readChatCapabilities(draft) : {};
-  if (!capacityFields.some((field) => Object.hasOwn(draftCapabilities, field))) {
-    delete capabilities.maxOutputTokens;
-    return route;
-  }
-
-  for (const field of capacityFields) {
-    if (Object.hasOwn(draftCapabilities, field)) capabilities[field] = draftCapabilities[field];
-    else delete capabilities[field];
-  }
-  route.capabilityMetadata = capabilities;
-  return route;
-}
-
-function startingEditor(
-  model: AdminModelItem,
-  operation: ProviderOperation,
-  templates: RouteTemplateItem[],
-): EditorState {
-  const baseline = routeForOperation(model, operation);
-  const template = baseline ? undefined : templates.find((item) => item.operation === operation);
-  const route = baseline
-    ? { ...structuredClone(baseline), rawModelId: model.rawModelId, operation }
-    : template
-      ? routeFromTemplate(template, model.rawModelId)
-      : null;
-  return {
-    operation,
-    templateId: template?.id ?? null,
-    mode: route ? 'visual' : 'json',
-    route,
-    text: route ? JSON.stringify(route, null, 2) : '',
-  };
 }
 
 export function RouteEditorDrawer({
@@ -137,28 +56,8 @@ export function RouteEditorDrawer({
   const [savingModel, setSavingModel] = useState(false);
   const [modelNotice, setModelNotice] = useState<string | null>(null);
 
-  const [editor, setEditor] = useState(() =>
-    startingEditor(model, preferredOperation(model), model.category === 'music' ? [] : templates),
-  );
-  const {
-    operation: activeOperation,
-    templateId: selectedTemplateId,
-    mode: editorMode,
-    text: jsonText,
-  } = editor;
-  const routeDraft: RouteDraft = editor.route ?? { operation: activeOperation };
-  const [jsonError, setJsonError] = useState<string | null>(null);
-
-  const [saveTplOpen, setSaveTplOpen] = useState(false);
-  const [newTplKey, setNewTplKey] = useState('');
-  const [newTplLabel, setNewTplLabel] = useState('');
-  const [savingTpl, setSavingTpl] = useState(false);
   const [templateRefreshFailed, setTemplateRefreshFailed] = useState(false);
 
-  const [publishPreview, setPublishPreview] = useState<RouteDraft | null>(null);
-  const [changeSummary, setChangeSummary] = useState('');
-  const [publishing, setPublishing] = useState(false);
-  const [deletingRoute, setDeletingRoute] = useState(false);
   const [routeError, setRouteError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -168,135 +67,10 @@ export function RouteEditorDrawer({
     setCategory(model.category ?? '');
     setDescription(model.description ?? '');
     setCallNotes(model.policy.callNotes ?? '');
-    setPublishPreview(null);
   }, [model]);
 
-  const replaceEditor = (next: EditorState) => {
-    setEditor(next);
-    setJsonError(null);
-    setPublishPreview(null);
-  };
-
-  const switchOperation = (operation: ProviderOperation) => {
-    if (operation !== activeOperation) {
-      replaceEditor(startingEditor(model, operation, templates));
-    }
-  };
-
-  const syncDraft = (next: RouteDraft) => {
-    replaceEditor({ ...editor, route: next, text: JSON.stringify(next, null, 2) });
-  };
-
-  const applyFetchedDraft = (expected: RouteDraft, route: RouteDraft) => {
-    setEditor((current) =>
-      current.mode === 'visual' && current.route === expected
-        ? { ...current, route, text: JSON.stringify(route, null, 2) }
-        : current,
-    );
-    setPublishPreview(null);
-  };
-
-  const applyTemplate = (tpl: RouteTemplateItem) => {
-    let draft = editor.route;
-    const wasEmptyFallbackJson = editorMode === 'json' && editor.route === null && !jsonText.trim();
-    if (tpl.operation === 'chat' && editorMode === 'json' && jsonText.trim()) {
-      try {
-        draft = parseRouteJson(jsonText);
-      } catch {
-        // Recover unfinished JSON using last available draft.
-      }
-    }
-    const route = routeFromTemplate(tpl, targetModelId, draft);
-    replaceEditor({
-      ...editor,
-      mode: wasEmptyFallbackJson ? 'visual' : editorMode,
-      templateId: tpl.id,
-      route,
-      text: JSON.stringify(route, null, 2),
-    });
-  };
-
-  const currentBaselineRoute = routeForOperation(
-    model,
-    publishPreview?.operation ?? activeOperation,
-  );
-  const matchingTemplates = useMemo(
-    () => templates.filter((template) => template.operation === activeOperation),
-    [templates, activeOperation],
-  );
-
-  const dynamicUiHints = useMemo(() => {
-    const activeDriver = String(routeDraft.driver ?? '');
-    const selectedTpl = matchingTemplates.find((t) => t.id === selectedTemplateId);
-    const driverTemplates = selectedTpl
-      ? [
-          selectedTpl,
-          ...matchingTemplates.filter((t) => t.driver === activeDriver && t.id !== selectedTpl.id),
-        ]
-      : matchingTemplates.filter((t) => t.driver === activeDriver);
-    const sizes = new Set<string>();
-    const ratios = new Set<string>();
-    const formats = new Set<string>();
-    for (const t of driverTemplates) {
-      for (const s of t.uiHints.recommendedSizes ?? []) sizes.add(s);
-      for (const r of t.uiHints.recommendedAspectRatios ?? []) ratios.add(r);
-      for (const f of t.uiHints.recommendedOutputFormats ?? []) formats.add(f);
-    }
-    return { sizes: [...sizes], ratios: [...ratios], formats: [...formats] };
-  }, [matchingTemplates, selectedTemplateId, routeDraft.driver]);
-
-  const readEditorJson = () => {
-    try {
-      return parseRouteJson(jsonText);
-    } catch (err) {
-      setJsonError(`JSON 解析失败：${err instanceof Error ? err.message : 'JSON 语法错误'}`);
-      return null;
-    }
-  };
-
-  const readRouteForWrite = () => {
-    const route = editorMode === 'json' ? readEditorJson() : editor.route;
-    if (!route) return null;
-    const error = validateChatOutputBudget(route);
-    if (error && editorMode === 'json') setJsonError(error);
-    return error ? null : route;
-  };
-
-  const applyParsedRoute = (route: RouteDraft, mode: EditorState['mode']) => {
-    replaceEditor({
-      ...editor,
-      operation: route.operation,
-      templateId: route.operation === activeOperation ? selectedTemplateId : null,
-      mode,
-      route,
-    });
-  };
-
-  const switchToVisual = () => {
-    if (editorMode === 'visual') return;
-    if (!jsonText.trim()) {
-      const scaffold = createScaffoldRoute(
-        activeOperation,
-        {
-          chat: drivers.chat,
-          image: drivers.image,
-          video: drivers.video ?? [],
-          audio: drivers.audio ?? [],
-        },
-        targetModelId,
-      );
-      replaceEditor({
-        ...editor,
-        mode: 'visual',
-        route: scaffold,
-        text: JSON.stringify(scaffold, null, 2),
-      });
-      return;
-    }
-    const route = readEditorJson();
-    if (route) applyParsedRoute(route, 'visual');
-  };
-
+  const state = useRouteEditor(model, templates, drivers);
+  const { matchingTemplates, selectedTemplateId, applyTemplate } = state;
   const handleSaveModelMetadata = async () => {
     setSavingModel(true);
     setModelNotice(null);
@@ -318,99 +92,6 @@ export function RouteEditorDrawer({
       setSavingModel(false);
     }
     setModelNotice('模型基础信息、可见性与调用要求已保存生效');
-    onSaved();
-  };
-
-  const handleDeleteCurrentRoute = async () => {
-    if (!currentBaselineRoute) return;
-    if (
-      !window.confirm(
-        `确认删除模型 ${targetModelId} 的 ${activeOperation} 路由吗？删除后该能力将变为未就绪状态（可从历史版本恢复）。`,
-      )
-    ) {
-      return;
-    }
-    setDeletingRoute(true);
-    setRouteError(null);
-    try {
-      await adminApi.deleteRoute(
-        targetModelId,
-        activeOperation,
-        `后台手动删除 ${activeOperation} 路由`,
-      );
-    } catch (err) {
-      setRouteError(err instanceof Error ? err.message : '删除路由失败');
-      return;
-    } finally {
-      setDeletingRoute(false);
-    }
-    onClose();
-    onSaved();
-  };
-
-  const handleSaveAsTemplate = async () => {
-    if (savingTpl) return;
-    setRouteError(null);
-    const route = readRouteForWrite();
-    if (!route) return;
-    setJsonError(null);
-    setSavingTpl(true);
-    try {
-      const routeTemplate = { ...route };
-      delete routeTemplate.rawModelId;
-      await adminApi.createTemplate({
-        templateKey: newTplKey.trim(),
-        label: newTplLabel.trim(),
-        description: `从模型 ${targetModelId} 提取的协议模板`,
-        routeTemplate,
-        ...(route.operation === 'image.generate' ? { uiHints: imageRouteChoices(route) } : {}),
-      });
-    } catch (err) {
-      setRouteError(err instanceof Error ? err.message : '另存为模板失败');
-      setSavingTpl(false);
-      return;
-    }
-    setSaveTplOpen(false);
-    setModelNotice(`已将当前路由另存为快捷模板「${newTplLabel.trim()}」`);
-    try {
-      await onTemplateSaved();
-      setTemplateRefreshFailed(false);
-    } catch {
-      setTemplateRefreshFailed(true);
-    } finally {
-      setSavingTpl(false);
-    }
-  };
-
-  const preparePublish = () => {
-    setRouteError(null);
-    const raw = readRouteForWrite();
-    if (!raw) return;
-    let route: RouteDraft = { ...raw, rawModelId: targetModelId };
-    if (editorMode === 'json') {
-      applyParsedRoute(raw, 'json');
-    } else {
-      if (route.operation === 'image.generate') {
-        route = normalizeImageRouteDraft(route);
-      }
-      route = ensureRouteProvenance(route);
-    }
-    setPublishPreview(route);
-  };
-
-  const handleConfirmPublish = async () => {
-    if (!publishPreview || publishing) return;
-    setPublishing(true);
-    setRouteError(null);
-    try {
-      await adminApi.publishRoute(publishPreview, changeSummary.trim() || undefined);
-    } catch (err) {
-      setRouteError(err instanceof Error ? err.message : '发布模型路由失败');
-      return;
-    } finally {
-      setPublishing(false);
-    }
-    onClose();
     onSaved();
   };
 
@@ -549,191 +230,348 @@ export function RouteEditorDrawer({
             />
 
             <section className="rounded-xl border border-slate-200 bg-white p-4 space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h3 className="text-sm font-semibold text-slate-900">2. 协议路由与参数规格</h3>
-                  <select
-                    aria-label="切换路由操作"
-                    value={activeOperation}
-                    onChange={(e) => switchOperation(e.target.value as ProviderOperation)}
-                    className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-indigo-700 cursor-pointer"
-                  >
-                    {PROVIDER_OPERATIONS.map((operation) => (
-                      <option key={operation} value={operation}>
-                        {OPERATION_LABELS[operation]}
-                        {routeForOperation(model, operation) ? '（已配置）' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
-                    <button
-                      type="button"
-                      onClick={switchToVisual}
-                      aria-pressed={editorMode === 'visual'}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                        editorMode === 'visual'
-                          ? 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      <Sliders className="h-3.5 w-3.5" /> 表单
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        if (editorMode !== 'json') replaceEditor({ ...editor, mode: 'json' });
-                      }}
-                      aria-pressed={editorMode === 'json'}
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                        editorMode === 'json'
-                          ? 'bg-white text-slate-900 shadow-2xs'
-                          : 'text-slate-500'
-                      }`}
-                    >
-                      <Code2 className="h-3.5 w-3.5" /> JSON
-                    </button>
-                  </div>
-                </div>
-              </div>
-
-              {editorMode === 'json' ? (
-                <div className="space-y-2">
-                  {!jsonText.trim() && (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
-                      <span>
-                        当前操作暂无已配路由或默认模板，可点左侧快捷模板填充，或直接切到可视化表单配置。
-                      </span>
-                      <button
-                        type="button"
-                        onClick={switchToVisual}
-                        className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-medium shrink-0 cursor-pointer"
-                      >
-                        进入可视化表单配置
-                      </button>
-                    </div>
-                  )}
-                  <textarea
-                    aria-label="路由 JSON"
-                    rows={20}
-                    value={jsonText}
-                    onChange={(e) => replaceEditor({ ...editor, text: e.target.value })}
-                    className="w-full font-mono text-xs p-3.5 rounded-xl bg-slate-950 text-slate-100 border border-slate-800 focus:border-indigo-500 outline-none"
-                  />
-                  {jsonError && (
-                    <p role="alert" className="text-xs text-rose-600">
-                      {jsonError}
-                    </p>
-                  )}
-                </div>
-              ) : (
-                <RouteModalityForm
-                  operation={activeOperation}
-                  routeDraft={routeDraft}
-                  drivers={drivers}
-                  dynamicUiHints={dynamicUiHints}
-                  onChange={syncDraft}
-                  specPull={{ rawModelId: targetModelId, onApply: applyFetchedDraft }}
-                />
-              )}
-
-              {saveTplOpen && (
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5 text-xs">
-                  <div className="font-semibold text-slate-800">另存为快捷配置模板</div>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-                    <input
-                      type="text"
-                      aria-label="模板标识"
-                      value={newTplKey}
-                      onChange={(e) => setNewTplKey(e.target.value)}
-                      placeholder="模板标识（如 custom-kling-v4）"
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 font-mono bg-white"
-                    />
-                    <input
-                      type="text"
-                      aria-label="模板名称"
-                      value={newTplLabel}
-                      onChange={(e) => setNewTplLabel(e.target.value)}
-                      placeholder="模板名称（如 可灵 v4 高清模板）"
-                      className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
-                    />
-                  </div>
-                  <div className="flex justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSaveTplOpen(false)}
-                      className="px-3 py-1 rounded border border-slate-300 bg-white text-slate-600 cursor-pointer"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      disabled={savingTpl || !newTplKey.trim() || !newTplLabel.trim()}
-                      onClick={() => void handleSaveAsTemplate()}
-                      className="px-3 py-1 rounded bg-slate-900 text-white disabled:opacity-40 cursor-pointer"
-                    >
-                      {savingTpl ? '保存中…' : '保存模板'}
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              {publishPreview ? (
-                <PublishDiffBox
-                  currentBaselineRoute={currentBaselineRoute}
-                  publishPreview={publishPreview}
-                  changeSummary={changeSummary}
-                  publishing={publishing}
-                  onChangeSummary={setChangeSummary}
-                  onCancel={() => setPublishPreview(null)}
-                  onConfirm={() => void handleConfirmPublish()}
-                />
-              ) : (
-                <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setSaveTplOpen((v) => !v)}
-                      className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      <BookmarkPlus className="h-3.5 w-3.5" /> 另存为快捷模板
-                    </button>
-                    {currentBaselineRoute && (
-                      <button
-                        type="button"
-                        disabled={deletingRoute}
-                        onClick={() => void handleDeleteCurrentRoute()}
-                        className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-200 text-xs text-rose-600 hover:bg-rose-50 cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" /> 删除当前路由
-                      </button>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={onClose}
-                      className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
-                    >
-                      关闭
-                    </button>
-                    <button
-                      type="button"
-                      onClick={preparePublish}
-                      className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium shadow-xs cursor-pointer"
-                    >
-                      预览差异并发布路由
-                    </button>
-                  </div>
-                </div>
-              )}
+              <RouteDraftFields state={state} drivers={drivers} model={model} />
+              <RouteEditorActions
+                state={state}
+                onClose={onClose}
+                onSaved={onSaved}
+                targetModelId={targetModelId}
+                onTemplateSaved={onTemplateSaved}
+                setTemplateRefreshFailed={setTemplateRefreshFailed}
+                setRouteError={setRouteError}
+                setModelNotice={setModelNotice}
+              />
             </section>
           </div>
         </div>
       </div>
     </div>
+  );
+}
+
+type Editor = ReturnType<typeof useRouteEditor>;
+
+function RouteDraftFields({
+  state,
+  drivers,
+  model,
+}: Pick<RouteEditorDrawerProps, 'model' | 'drivers'> & { state: Editor }) {
+  const {
+    editor,
+    activeOperation,
+    switchOperation,
+    switchToVisual,
+    replaceEditor,
+    jsonError,
+    routeDraft,
+    dynamicUiHints,
+    syncDraft,
+    applyFetchedDraft,
+    currentBaselineRoute,
+  } = state;
+  const { mode: editorMode, text: jsonText } = editor;
+  const pull = { rawModelId: model.rawModelId, onApply: applyFetchedDraft };
+  // The endpoint selects the document from the persisted protocol, never the unsaved draft.
+  const canFetchFormats =
+    model.rawModelId &&
+    currentBaselineRoute &&
+    currentBaselineRoute.vendor === routeDraft.vendor &&
+    currentBaselineRoute.driver === routeDraft.driver &&
+    currentBaselineRoute.submitPath === routeDraft.submitPath &&
+    hasMediaInputs(currentBaselineRoute, activeOperation);
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-sm font-semibold text-slate-900">2. 协议路由与参数规格</h3>
+          <select
+            aria-label="切换路由操作"
+            value={activeOperation}
+            onChange={(e) => switchOperation(e.target.value as ProviderOperation)}
+            className="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-xs font-medium text-indigo-700 cursor-pointer"
+          >
+            {PROVIDER_OPERATIONS.map((operation) => (
+              <option key={operation} value={operation}>
+                {OPERATION_LABELS[operation]}
+                {routeForOperation(model, operation) ? '（已配置）' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
+            <button
+              type="button"
+              onClick={switchToVisual}
+              aria-pressed={editorMode === 'visual'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                editorMode === 'visual' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+              }`}
+            >
+              <Sliders className="h-3.5 w-3.5" /> 表单
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (editorMode !== 'json') replaceEditor({ ...editor, mode: 'json' });
+              }}
+              aria-pressed={editorMode === 'json'}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+                editorMode === 'json' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+              }`}
+            >
+              <Code2 className="h-3.5 w-3.5" /> JSON
+            </button>
+          </div>
+        </div>
+      </div>
+      {editorMode === 'json' ? (
+        <div className="space-y-2">
+          {!jsonText.trim() && (
+            <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600">
+              <span>
+                当前操作暂无已配路由或默认模板，可点左侧快捷模板填充，或直接切到可视化表单配置。
+              </span>
+              <button
+                type="button"
+                onClick={switchToVisual}
+                className="px-2.5 py-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white font-medium shrink-0 cursor-pointer"
+              >
+                进入可视化表单配置
+              </button>
+            </div>
+          )}
+          <textarea
+            aria-label="路由 JSON"
+            rows={20}
+            value={jsonText}
+            onChange={(e) => replaceEditor({ ...editor, text: e.target.value })}
+            className="w-full font-mono text-xs p-3.5 rounded-xl bg-slate-950 text-slate-100 border border-slate-800 focus:border-indigo-500 outline-none"
+          />
+          {jsonError && (
+            <p role="alert" className="text-xs text-rose-600">
+              {jsonError}
+            </p>
+          )}
+        </div>
+      ) : (
+        <RouteModalityForm
+          operation={activeOperation}
+          routeDraft={routeDraft}
+          drivers={drivers}
+          dynamicUiHints={dynamicUiHints}
+          onChange={syncDraft}
+          specPull={pull}
+          formatPull={canFetchFormats ? pull : undefined}
+        />
+      )}
+    </>
+  );
+}
+
+function RouteEditorActions({
+  state,
+  onClose,
+  onSaved,
+  targetModelId,
+  onTemplateSaved,
+  setTemplateRefreshFailed,
+  setRouteError,
+  setModelNotice,
+}: Pick<RouteEditorDrawerProps, 'onClose' | 'onSaved' | 'onTemplateSaved'> & {
+  targetModelId: string;
+  state: Editor;
+  setTemplateRefreshFailed: (failed: boolean) => void;
+  setRouteError: (error: string | null) => void;
+  setModelNotice: (notice: string) => void;
+}) {
+  const {
+    activeOperation,
+    currentBaselineRoute,
+    publishPreview,
+    setPublishPreview,
+    preparePublish,
+    readRouteForWrite,
+  } = state;
+  const [saveTplOpen, setSaveTplOpen] = useState(false);
+  const [newTplKey, setNewTplKey] = useState('');
+  const [newTplLabel, setNewTplLabel] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
+  const [changeSummary, setChangeSummary] = useState('');
+  const [publishing, setPublishing] = useState(false);
+  const [deletingRoute, setDeletingRoute] = useState(false);
+  const handleDeleteCurrentRoute = async () => {
+    if (!currentBaselineRoute) return;
+    if (
+      !window.confirm(
+        `确认删除模型 ${targetModelId} 的 ${activeOperation} 路由吗？删除后该能力将变为未就绪状态（可从历史版本恢复）。`,
+      )
+    ) {
+      return;
+    }
+    setDeletingRoute(true);
+    setRouteError(null);
+    try {
+      await adminApi.deleteRoute(
+        targetModelId,
+        activeOperation,
+        `后台手动删除 ${activeOperation} 路由`,
+      );
+    } catch (err) {
+      setRouteError(err instanceof Error ? err.message : '删除路由失败');
+      return;
+    } finally {
+      setDeletingRoute(false);
+    }
+    onClose();
+    onSaved();
+  };
+
+  const handleSaveAsTemplate = async () => {
+    if (savingTpl) return;
+    setRouteError(null);
+    const route = readRouteForWrite();
+    if (!route) return;
+    setSavingTpl(true);
+    try {
+      const routeTemplate = { ...route };
+      delete routeTemplate.rawModelId;
+      await adminApi.createTemplate({
+        templateKey: newTplKey.trim(),
+        label: newTplLabel.trim(),
+        description: `从模型 ${targetModelId} 提取的协议模板`,
+        routeTemplate,
+        ...(route.operation === 'image.generate' ? { uiHints: imageRouteChoices(route) } : {}),
+      });
+    } catch (err) {
+      setRouteError(err instanceof Error ? err.message : '另存为模板失败');
+      setSavingTpl(false);
+      return;
+    }
+    setSaveTplOpen(false);
+    setModelNotice(`已将当前路由另存为快捷模板「${newTplLabel.trim()}」`);
+    try {
+      await onTemplateSaved();
+      setTemplateRefreshFailed(false);
+    } catch {
+      setTemplateRefreshFailed(true);
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const handleConfirmPublish = async () => {
+    if (!publishPreview || publishing) return;
+    setPublishing(true);
+    setRouteError(null);
+    try {
+      await adminApi.publishRoute(publishPreview, changeSummary.trim() || undefined);
+    } catch (err) {
+      setRouteError(err instanceof Error ? err.message : '发布模型路由失败');
+      return;
+    } finally {
+      setPublishing(false);
+    }
+    onClose();
+    onSaved();
+  };
+
+  return (
+    <>
+      {saveTplOpen && (
+        <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2.5 text-xs">
+          <div className="font-semibold text-slate-800">另存为快捷配置模板</div>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+            <input
+              type="text"
+              aria-label="模板标识"
+              value={newTplKey}
+              onChange={(e) => setNewTplKey(e.target.value)}
+              placeholder="模板标识（如 custom-kling-v4）"
+              className="px-3 py-1.5 rounded-lg border border-slate-300 font-mono bg-white"
+            />
+            <input
+              type="text"
+              aria-label="模板名称"
+              value={newTplLabel}
+              onChange={(e) => setNewTplLabel(e.target.value)}
+              placeholder="模板名称（如 可灵 v4 高清模板）"
+              className="px-3 py-1.5 rounded-lg border border-slate-300 bg-white"
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setSaveTplOpen(false)}
+              className="px-3 py-1 rounded border border-slate-300 bg-white text-slate-600 cursor-pointer"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={savingTpl || !newTplKey.trim() || !newTplLabel.trim()}
+              onClick={() => void handleSaveAsTemplate()}
+              className="px-3 py-1 rounded bg-slate-900 text-white disabled:opacity-40 cursor-pointer"
+            >
+              {savingTpl ? '保存中…' : '保存模板'}
+            </button>
+          </div>
+        </div>
+      )}
+      {publishPreview ? (
+        <PublishDiffBox
+          currentBaselineRoute={currentBaselineRoute}
+          publishPreview={publishPreview}
+          changeSummary={changeSummary}
+          publishing={publishing}
+          onChangeSummary={setChangeSummary}
+          onCancel={() => setPublishPreview(null)}
+          onConfirm={() => void handleConfirmPublish()}
+        />
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-2.5 pt-2">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setSaveTplOpen((v) => !v)}
+              className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-slate-300 text-xs text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              <BookmarkPlus className="h-3.5 w-3.5" /> 另存为快捷模板
+            </button>
+            {currentBaselineRoute && (
+              <button
+                type="button"
+                disabled={deletingRoute}
+                onClick={() => void handleDeleteCurrentRoute()}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg border border-rose-200 text-xs text-rose-600 hover:bg-rose-50 cursor-pointer"
+              >
+                <Trash2 className="h-3.5 w-3.5" /> 删除当前路由
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-2 rounded-lg border border-slate-300 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+            >
+              关闭
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setRouteError(null);
+                preparePublish();
+              }}
+              className="px-4 py-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-medium shadow-xs cursor-pointer"
+            >
+              预览差异并发布路由
+            </button>
+          </div>
+        </div>
+      )}
+    </>
   );
 }

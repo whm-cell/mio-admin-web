@@ -10,6 +10,7 @@ import type {
   TemplatesListResponse,
 } from '../types';
 import { formatContextWindowTokens, readChatContextWindow } from './chatContextWindow';
+import { normalizeInputFormats } from './inputMediaFormats';
 import { normalizeImageRouteDraft } from './ImageRouteForm';
 import { deriveMatrixBounds, readResolutionMatrix } from './ImageResolutionMatrixEditor';
 import { CatalogMenu } from './PlatformDefaultsCard';
@@ -59,19 +60,16 @@ function TemplateFormModal({
   onSaved,
 }: TemplateModalProps) {
   const editingId = copy ? null : (source?.id ?? null);
-  const [templateKey, setTemplateKey] = useState(
-    source ? `${source.templateKey}${copy ? '-copy' : ''}` : '',
-  );
-  const [label, setLabel] = useState(source ? `${source.label}${copy ? ' (副本)' : ''}` : '');
-  const [description, setDescription] = useState(source?.description ?? '');
-  const [sortOrder, setSortOrder] = useState(source ? source.sortOrder + (copy ? 5 : 0) : 100);
-  const [sizesCsv, setSizesCsv] = useState((source?.uiHints.recommendedSizes ?? []).join(', '));
-  const [ratiosCsv, setRatiosCsv] = useState(
-    (source?.uiHints.recommendedAspectRatios ?? []).join(', '),
-  );
-  const [formatsCsv, setFormatsCsv] = useState(
-    (source?.uiHints.recommendedOutputFormats ?? []).join(', '),
-  );
+  const [details, setDetails] = useState(() => ({
+    templateKey: source ? source.templateKey + (copy ? '-copy' : '') : '',
+    label: source ? source.label + (copy ? ' (副本)' : '') : '',
+    description: source?.description ?? '',
+    sortOrder: source ? source.sortOrder + (copy ? 5 : 0) : 100,
+    sizesCsv: (source?.uiHints.recommendedSizes ?? []).join(', '),
+    ratiosCsv: (source?.uiHints.recommendedAspectRatios ?? []).join(', '),
+    formatsCsv: (source?.uiHints.recommendedOutputFormats ?? []).join(', '),
+  }));
+  const { templateKey, label, description, sortOrder, sizesCsv, ratiosCsv, formatsCsv } = details;
   const [editorMode, setEditorMode] = useState<'visual' | 'json'>(source ? 'visual' : 'json');
   const [routeOperation, setRouteOperation] = useState<ProviderOperation>(
     source?.operation ?? 'image.generate',
@@ -89,16 +87,14 @@ function TemplateFormModal({
     if (editorMode === 'visual') return;
     setFormError(null);
     if (!routeJsonText.trim()) {
-      const scaffold = createScaffoldRoute(routeOperation, drivers);
-      setRouteDraft(scaffold);
-      setRouteJsonText(JSON.stringify(scaffold, null, 2));
+      handleDraftChange(createScaffoldRoute(routeOperation, drivers));
       setEditorMode('visual');
       return;
     }
     try {
       const parsed = parseRouteJson(routeJsonText);
       setRouteOperation(parsed.operation);
-      setRouteDraft(parsed);
+      handleDraftChange(normalizeInputFormats(parsed));
       setEditorMode('visual');
     } catch (err) {
       setFormError(err instanceof Error ? err.message : '路由 JSON 解析失败');
@@ -107,9 +103,7 @@ function TemplateFormModal({
 
   const handleOperationSwitch = (nextOp: ProviderOperation) => {
     setRouteOperation(nextOp);
-    const scaffold = createScaffoldRoute(nextOp, drivers);
-    setRouteDraft(scaffold);
-    setRouteJsonText(JSON.stringify(scaffold, null, 2));
+    handleDraftChange(createScaffoldRoute(nextOp, drivers));
   };
 
   const handleDraftChange = (next: RouteDraft) => {
@@ -122,13 +116,14 @@ function TemplateFormModal({
     setFormError(null);
     let routeTemplate: RouteDraft;
     if (editorMode === 'visual' && routeDraft) {
-      const visualRoute =
-        routeOperation === 'image.generate' ? normalizeImageRouteDraft(routeDraft) : routeDraft;
-      routeTemplate = { ...visualRoute };
+      routeTemplate =
+        routeOperation === 'image.generate'
+          ? normalizeImageRouteDraft({ ...routeDraft })
+          : normalizeInputFormats({ ...routeDraft });
       delete routeTemplate.rawModelId;
     } else {
       try {
-        routeTemplate = parseRouteJson(routeJsonText);
+        routeTemplate = normalizeInputFormats(parseRouteJson(routeJsonText));
       } catch (err) {
         setFormError(err instanceof Error ? err.message : '路由 JSON 解析失败');
         return;
@@ -210,85 +205,7 @@ function TemplateFormModal({
           </div>
         )}
 
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">模板标识 *</label>
-            <input
-              type="text"
-              required
-              value={templateKey}
-              onChange={(e) => setTemplateKey(e.target.value)}
-              placeholder="如 seedream-pro-sync"
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">模板名称 *</label>
-            <input
-              type="text"
-              required
-              value={label}
-              onChange={(e) => setLabel(e.target.value)}
-              placeholder="如 火山方舟高分同步模板"
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
-            />
-          </div>
-          <div>
-            <label className="block font-medium text-slate-700 mb-1">排序权重</label>
-            <input
-              type="number"
-              value={sortOrder}
-              onChange={(e) => setSortOrder(Number(e.target.value))}
-              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 tabular-nums"
-            />
-          </div>
-        </div>
-
-        <div className="text-xs">
-          <label className="block font-medium text-slate-700 mb-1">适用场景说明</label>
-          <input
-            type="text"
-            value={description}
-            onChange={(e) => setDescription(e.target.value)}
-            placeholder="简要说明适用模型系列与参数特征"
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
-          />
-        </div>
-
-        {!visualImage && (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">推荐尺寸（逗号分隔）</label>
-              <input
-                type="text"
-                value={sizesCsv}
-                onChange={(e) => setSizesCsv(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">推荐比例（逗号分隔）</label>
-              <input
-                type="text"
-                value={ratiosCsv}
-                onChange={(e) => setRatiosCsv(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-              />
-            </div>
-            <div>
-              <label className="block font-medium text-slate-700 mb-1">
-                推荐输出格式（逗号分隔）
-              </label>
-              <input
-                type="text"
-                value={formatsCsv}
-                onChange={(e) => setFormatsCsv(e.target.value)}
-                className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-              />
-            </div>
-          </div>
-        )}
-
+        <TemplateDetails details={details} visualImage={visualImage} onChange={setDetails} />
         <div className="space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label htmlFor="route-template-json" className="font-medium text-slate-700">
@@ -374,6 +291,108 @@ function TemplateFormModal({
         </div>
       </form>
     </div>
+  );
+}
+
+interface TemplateDetailsValue {
+  templateKey: string;
+  label: string;
+  description: string;
+  sortOrder: number;
+  sizesCsv: string;
+  ratiosCsv: string;
+  formatsCsv: string;
+}
+
+function TemplateDetails({
+  details,
+  visualImage,
+  onChange,
+}: {
+  details: TemplateDetailsValue;
+  visualImage: boolean;
+  onChange: (next: TemplateDetailsValue) => void;
+}) {
+  const { templateKey, label, description, sortOrder, sizesCsv, ratiosCsv, formatsCsv } = details;
+  return (
+    <>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">模板标识 *</label>
+          <input
+            type="text"
+            required
+            value={templateKey}
+            onChange={(e) => onChange({ ...details, templateKey: e.target.value })}
+            placeholder="如 seedream-pro-sync"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+          />
+        </div>
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">模板名称 *</label>
+          <input
+            type="text"
+            required
+            value={label}
+            onChange={(e) => onChange({ ...details, label: e.target.value })}
+            placeholder="如 火山方舟高分同步模板"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+          />
+        </div>
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">排序权重</label>
+          <input
+            type="number"
+            value={sortOrder}
+            onChange={(e) => onChange({ ...details, sortOrder: Number(e.target.value) })}
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 tabular-nums"
+          />
+        </div>
+      </div>
+      <div className="text-xs">
+        <label className="block font-medium text-slate-700 mb-1">适用场景说明</label>
+        <input
+          type="text"
+          value={description}
+          onChange={(e) => onChange({ ...details, description: e.target.value })}
+          placeholder="简要说明适用模型系列与参数特征"
+          className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
+        />
+      </div>
+      {!visualImage && (
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">推荐尺寸（逗号分隔）</label>
+            <input
+              type="text"
+              value={sizesCsv}
+              onChange={(e) => onChange({ ...details, sizesCsv: e.target.value })}
+              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">推荐比例（逗号分隔）</label>
+            <input
+              type="text"
+              value={ratiosCsv}
+              onChange={(e) => onChange({ ...details, ratiosCsv: e.target.value })}
+              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+            />
+          </div>
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">
+              推荐输出格式（逗号分隔）
+            </label>
+            <input
+              type="text"
+              value={formatsCsv}
+              onChange={(e) => onChange({ ...details, formatsCsv: e.target.value })}
+              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+            />
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 

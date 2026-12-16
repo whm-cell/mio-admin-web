@@ -1,4 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { InputMediaFormatsField } from './InputMediaFormatsField';
+import type { RouteDraftPull } from './RouteDraftPullAction';
+import {
+  chatSupportsVision,
+  normalizeInputFormats,
+  readChatCapabilities,
+} from './inputMediaFormats';
+import { RouteDraftPullAction } from './RouteDraftPullAction';
 import { adminApi, ApiClientError } from '../api';
 import type {
   OneLinkModelSpecItem,
@@ -10,16 +17,12 @@ import { CHAT_CONTEXT_WINDOW_SHORTCUTS, readChatContextWindow } from './chatCont
 import type { RouteDraft } from './routeFormHelpers';
 import { validateChatOutputBudget } from './routeFormHelpers';
 
-export interface ChatSpecPull {
-  rawModelId: string;
-  onApply: (expected: RouteDraft, next: RouteDraft) => void;
-}
-
 interface ChatRouteFormProps {
   routeDraft: RouteDraft;
+  formatPull?: RouteDraftPull;
   drivers: string[];
   onChange: (next: RouteDraft) => void;
-  specPull?: ChatSpecPull;
+  specPull?: RouteDraftPull;
 }
 
 const REASONING_EFFORTS = ['low', 'medium', 'high'] as const;
@@ -61,20 +64,11 @@ export function modelSpecRequestError(error: unknown, fallback: string): string 
   return fallback;
 }
 
-export function readChatCapabilities(route: Record<string, unknown>): Record<string, unknown> {
-  const meta = route.capabilityMetadata;
-  return meta && typeof meta === 'object' && !Array.isArray(meta)
-    ? (meta as Record<string, unknown>)
-    : {};
-}
+export { chatSupportsVision, readChatCapabilities };
 
 export function hasChatImageBudget(route: Record<string, unknown>): boolean {
   const meta = readChatCapabilities(route);
   return VISION_BUDGET_FIELDS.some(({ key }) => Object.hasOwn(meta, key));
-}
-
-export function chatSupportsVision(meta: Record<string, unknown>): boolean {
-  return Array.isArray(meta.inputModalities) && meta.inputModalities.includes('image');
 }
 
 function setVisionCapability(meta: Record<string, unknown>, enabled: boolean) {
@@ -91,7 +85,7 @@ export function applyChatModelSpecs(route: RouteDraft, specs: OneLinkModelSpecVa
   if (contextWindow !== null) capabilityMetadata.contextWindow = contextWindow;
   if (maxOutputTokens !== null) capabilityMetadata.maxOutputTokens = maxOutputTokens;
   if (supportsVision !== null) setVisionCapability(capabilityMetadata, supportsVision);
-  return { ...route, capabilityMetadata };
+  return normalizeInputFormats({ ...route, capabilityMetadata });
 }
 
 export function formatSpecRange(range: [number, number]): string {
@@ -102,177 +96,58 @@ function ChatModelSpecsAction({
   rawModelId,
   routeDraft,
   onApply,
-}: ChatSpecPull & { routeDraft: RouteDraft }) {
-  const request = useRef<AbortController | null>(null);
-  const [pendingDraft, setPendingDraft] = useState<RouteDraft | null>(null);
-  const [feedback, setFeedback] = useState<{ message: string; failed?: boolean } | null>(null);
-  const loading = pendingDraft === routeDraft;
-
-  useEffect(
-    () => () => {
-      request.current?.abort();
-      request.current = null;
-    },
-    [rawModelId, routeDraft],
-  );
-
-  async function loadSpecs() {
-    if (request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
-    setPendingDraft(routeDraft);
-    setFeedback(null);
-    try {
-      const {
-        items: [spec],
-      } = await adminApi.fetchOneLinkModelSpecs([rawModelId], controller.signal);
-      if (controller.signal.aborted) return;
-      if (spec.status !== 'ok') {
-        setFeedback({ message: modelSpecFailure(spec), failed: true });
-        return;
-      }
-      const next = applyChatModelSpecs(routeDraft, spec);
-      if (next !== routeDraft) onApply(routeDraft, next);
-      const warnings = spec.warnings.map((warning) => SPEC_WARNING_LABELS[warning]);
-      const ranges = [
-        spec.contextRange && `上下文 ${formatSpecRange(spec.contextRange)}`,
-        spec.maxOutputRange && `最大输出 ${formatSpecRange(spec.maxOutputRange)}`,
-      ].filter(Boolean);
-      const outcome = next === routeDraft ? '未提供可预填的规格。' : '已将规格建议填入草稿。';
-      setFeedback({ message: [...warnings, ...ranges].join(' ') || outcome });
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setFeedback({
-          message: modelSpecRequestError(error, '规格拉取失败，请稍后再试。'),
-          failed: true,
-        });
-      }
-    } finally {
-      if (request.current === controller) {
-        request.current = null;
-        setPendingDraft(null);
-      }
-    }
-  }
-
-  const message = loading ? '正在拉取规格…' : feedback?.message;
+}: RouteDraftPull & { routeDraft: RouteDraft }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      <button
-        type="button"
-        disabled={loading}
-        onClick={() => void loadSpecs()}
-        className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 enabled:cursor-pointer disabled:opacity-60"
-      >
-        从 OneLink 拉取规格
-      </button>
-      <span
-        role="status"
-        title={message}
-        className={`min-w-0 truncate leading-5 ${feedback?.failed && !loading ? 'text-rose-700' : 'text-slate-600'}`}
-      >
-        {message}
-      </span>
-    </div>
+    <RouteDraftPullAction
+      rawModelId={rawModelId}
+      onApply={onApply}
+      routeDraft={routeDraft}
+      label="从 OneLink 拉取规格"
+      pending="正在拉取规格…"
+      failure={(error) => modelSpecRequestError(error, '规格拉取失败，请稍后再试。')}
+      load={async (signal) => {
+        const {
+          items: [spec],
+        } = await adminApi.fetchOneLinkModelSpecs([rawModelId], signal);
+        if (spec.status !== 'ok') return { message: modelSpecFailure(spec), failed: true };
+        const next = applyChatModelSpecs(routeDraft, spec);
+        const warnings = spec.warnings.map((warning) => SPEC_WARNING_LABELS[warning]);
+        const ranges = [
+          spec.contextRange && `上下文 ${formatSpecRange(spec.contextRange)}`,
+          spec.maxOutputRange && `最大输出 ${formatSpecRange(spec.maxOutputRange)}`,
+        ].filter(Boolean);
+        const outcome = next === routeDraft ? '未提供可预填的规格。' : '已将规格建议填入草稿。';
+        return { next, message: [...warnings, ...ranges].join(' ') || outcome };
+      }}
+    />
   );
 }
 
-export function ChatRouteForm({ routeDraft, drivers, onChange, specPull }: ChatRouteFormProps) {
+export function ChatRouteForm({
+  routeDraft,
+  drivers,
+  formatPull,
+  onChange,
+  specPull,
+}: ChatRouteFormProps) {
   const capabilityMetadata = readChatCapabilities(routeDraft);
   const chatContextWindow = readChatContextWindow(routeDraft);
   const chatBudgetError = validateChatOutputBudget(routeDraft);
   const hasVision = chatSupportsVision(capabilityMetadata);
-  const reasoning = capabilityMetadata.reasoning as
-    { supported?: boolean; efforts?: string[] } | undefined;
-  const reasoningSupported = reasoning?.supported === true;
-  const reasoningEfforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : [];
-  const driverValue = String(routeDraft.driver ?? '');
-  const driverOptions =
-    driverValue && !drivers.includes(driverValue) ? [driverValue, ...drivers] : drivers;
-
   const updateMeta = (updater: (meta: Record<string, unknown>) => void) => {
     const next = { ...capabilityMetadata };
     updater(next);
-    onChange({ ...routeDraft, capabilityMetadata: next });
+    onChange(normalizeInputFormats({ ...routeDraft, capabilityMetadata: next }));
   };
 
   return (
     <div className="space-y-4 text-xs">
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-        <div>
-          <label className="block font-medium text-slate-700 mb-1">原厂标识</label>
-          <input
-            type="text"
-            value={String(routeDraft.vendor ?? '')}
-            onChange={(e) => onChange({ ...routeDraft, vendor: e.target.value })}
-            placeholder="openai / anthropic / volcengine"
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-          />
-        </div>
-        <div>
-          <label className="block font-medium text-slate-700 mb-1">协议驱动</label>
-          <select
-            value={driverValue}
-            onChange={(e) => onChange({ ...routeDraft, driver: e.target.value })}
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-          >
-            {driverOptions.map((drv) => (
-              <option key={drv} value={drv}>
-                {drv}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="flex items-end pb-1">
-          <label className="inline-flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={routeDraft.enabled !== false}
-              onChange={(e) => onChange({ ...routeDraft, enabled: e.target.checked })}
-              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-            />
-            <span className="font-medium text-slate-800">启用该平台路由</span>
-          </label>
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-        <div>
-          <label className="block font-medium text-slate-700 mb-1">提交路径</label>
-          <input
-            type="text"
-            value={String(routeDraft.submitPath ?? '')}
-            onChange={(e) => onChange({ ...routeDraft, submitPath: e.target.value })}
-            placeholder="/v1/chat/completions 或 /v1/messages"
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
-          />
-        </div>
-        <div>
-          <label
-            htmlFor="route-chat-cache-retention"
-            className="block font-medium text-slate-700 mb-1"
-          >
-            Prompt 缓存策略
-          </label>
-          <select
-            id="route-chat-cache-retention"
-            value={String(capabilityMetadata.cacheRetention ?? '')}
-            onChange={(e) =>
-              updateMeta((next) => {
-                if (e.target.value) next.cacheRetention = e.target.value;
-                else delete next.cacheRetention;
-              })
-            }
-            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
-          >
-            <option value="">未配置</option>
-            <option value="none">none（不保留）</option>
-            <option value="short">short（短期缓存）</option>
-            <option value="long">long（长期缓存）</option>
-          </select>
-        </div>
-      </div>
-
+      <ChatProtocolSettings
+        routeDraft={routeDraft}
+        drivers={drivers}
+        onChange={onChange}
+        updateMeta={updateMeta}
+      />
       <div className="space-y-3 pt-3 border-t border-slate-100">
         {specPull && (
           <ChatModelSpecsAction key={specPull.rawModelId} routeDraft={routeDraft} {...specPull} />
@@ -396,96 +271,8 @@ export function ChatRouteForm({ routeDraft, drivers, onChange, specPull }: ChatR
           </div>
         </div>
 
-        {/* Reasoning configuration */}
-        <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
-              <input
-                type="checkbox"
-                checked={reasoningSupported}
-                onChange={(e) =>
-                  updateMeta((next) => {
-                    if (e.target.checked) {
-                      next.reasoning = { supported: true };
-                    } else {
-                      delete next.reasoning;
-                      delete next.streamIdleTimeoutMs;
-                    }
-                  })
-                }
-                className="h-4 w-4 rounded border-slate-300 text-indigo-600"
-              />
-              支持思考 / 推理模式
-            </label>
-            {reasoningSupported && (
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="text-[11px] text-slate-500">推理档位:</span>
-                {REASONING_EFFORTS.map((effort) => {
-                  const active = reasoningEfforts.includes(effort);
-                  return (
-                    <button
-                      key={effort}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() =>
-                        updateMeta((next) => {
-                          const updated = active
-                            ? reasoningEfforts.filter((item) => item !== effort)
-                            : [...reasoningEfforts, effort];
-                          next.reasoning =
-                            updated.length > 0
-                              ? { supported: true, efforts: updated }
-                              : { supported: true };
-                        })
-                      }
-                      className={`px-2 py-0.5 rounded border font-mono text-[11px] cursor-pointer ${
-                        active
-                          ? 'bg-indigo-600 text-white border-indigo-600'
-                          : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
-                      }`}
-                    >
-                      {effort}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          {reasoningSupported && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-              <div>
-                <label
-                  htmlFor="route-chat-stream-idle-timeout"
-                  className="block font-medium text-slate-700 mb-1"
-                >
-                  流式空闲超时（毫秒，可选）
-                </label>
-                <input
-                  id="route-chat-stream-idle-timeout"
-                  type="number"
-                  min={1}
-                  max={120_000}
-                  value={String(capabilityMetadata.streamIdleTimeoutMs ?? '')}
-                  placeholder="留空用默认，如 90000"
-                  onChange={(e) =>
-                    updateMeta((next) => {
-                      if (!e.target.value) {
-                        delete next.streamIdleTimeoutMs;
-                        return;
-                      }
-                      const parsed = Number(e.target.value);
-                      if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 120_000) {
-                        next.streamIdleTimeoutMs = parsed;
-                      }
-                    })
-                  }
-                  className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
-                />
-              </div>
-            </div>
-          )}
-        </div>
-
+        <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
+        <ChatReasoningSettings capabilityMetadata={capabilityMetadata} updateMeta={updateMeta} />
         {/* Collapsible vision image budget */}
         {hasVision && (
           <details className="rounded-lg border border-slate-200 bg-slate-50/70 p-3">
@@ -523,5 +310,200 @@ export function ChatRouteForm({ routeDraft, drivers, onChange, specPull }: ChatR
         )}
       </div>
     </div>
+  );
+}
+
+function ChatReasoningSettings({
+  capabilityMetadata,
+  updateMeta,
+}: {
+  capabilityMetadata: Record<string, unknown>;
+  updateMeta: (updater: (meta: Record<string, unknown>) => void) => void;
+}) {
+  const reasoning = capabilityMetadata.reasoning as
+    { supported?: boolean; efforts?: string[] } | undefined;
+  const reasoningSupported = reasoning?.supported === true;
+  const reasoningEfforts = Array.isArray(reasoning?.efforts) ? reasoning.efforts : [];
+  return (
+    <div className="rounded-lg border border-slate-200 bg-slate-50/70 p-3 space-y-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <label className="inline-flex items-center gap-2 cursor-pointer font-medium text-slate-800">
+          <input
+            type="checkbox"
+            checked={reasoningSupported}
+            onChange={(e) =>
+              updateMeta((next) => {
+                if (e.target.checked) {
+                  next.reasoning = { supported: true };
+                } else {
+                  delete next.reasoning;
+                  delete next.streamIdleTimeoutMs;
+                }
+              })
+            }
+            className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+          />
+          支持思考 / 推理模式
+        </label>
+        {reasoningSupported && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-slate-500">推理档位:</span>
+            {REASONING_EFFORTS.map((effort) => {
+              const active = reasoningEfforts.includes(effort);
+              return (
+                <button
+                  key={effort}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() =>
+                    updateMeta((next) => {
+                      const updated = active
+                        ? reasoningEfforts.filter((item) => item !== effort)
+                        : [...reasoningEfforts, effort];
+                      next.reasoning =
+                        updated.length > 0
+                          ? { supported: true, efforts: updated }
+                          : { supported: true };
+                    })
+                  }
+                  className={`px-2 py-0.5 rounded border font-mono text-[11px] cursor-pointer ${
+                    active
+                      ? 'bg-indigo-600 text-white border-indigo-600'
+                      : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
+                  }`}
+                >
+                  {effort}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+      {reasoningSupported && (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+          <div>
+            <label
+              htmlFor="route-chat-stream-idle-timeout"
+              className="block font-medium text-slate-700 mb-1"
+            >
+              流式空闲超时（毫秒，可选）
+            </label>
+            <input
+              id="route-chat-stream-idle-timeout"
+              type="number"
+              min={1}
+              max={120_000}
+              value={String(capabilityMetadata.streamIdleTimeoutMs ?? '')}
+              placeholder="留空用默认，如 90000"
+              onChange={(e) =>
+                updateMeta((next) => {
+                  if (!e.target.value) {
+                    delete next.streamIdleTimeoutMs;
+                    return;
+                  }
+                  const parsed = Number(e.target.value);
+                  if (Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 120_000) {
+                    next.streamIdleTimeoutMs = parsed;
+                  }
+                })
+              }
+              className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white tabular-nums"
+            />
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ChatProtocolSettings({
+  routeDraft,
+  drivers,
+  onChange,
+  updateMeta,
+}: ChatRouteFormProps & {
+  updateMeta: (updater: (meta: Record<string, unknown>) => void) => void;
+}) {
+  const capabilityMetadata = readChatCapabilities(routeDraft);
+  const driverValue = String(routeDraft.driver ?? '');
+  const driverOptions =
+    driverValue && !drivers.includes(driverValue) ? [driverValue, ...drivers] : drivers;
+
+  return (
+    <>
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">原厂标识</label>
+          <input
+            type="text"
+            value={String(routeDraft.vendor ?? '')}
+            onChange={(e) => onChange({ ...routeDraft, vendor: e.target.value })}
+            placeholder="openai / anthropic / volcengine"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+          />
+        </div>
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">协议驱动</label>
+          <select
+            value={driverValue}
+            onChange={(e) => onChange({ ...routeDraft, driver: e.target.value })}
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          >
+            {driverOptions.map((drv) => (
+              <option key={drv} value={drv}>
+                {drv}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-end pb-1">
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={routeDraft.enabled !== false}
+              onChange={(e) => onChange({ ...routeDraft, enabled: e.target.checked })}
+              className="h-4 w-4 rounded border-slate-300 text-indigo-600"
+            />
+            <span className="font-medium text-slate-800">启用该平台路由</span>
+          </label>
+        </div>
+      </div>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <div>
+          <label className="block font-medium text-slate-700 mb-1">提交路径</label>
+          <input
+            type="text"
+            value={String(routeDraft.submitPath ?? '')}
+            onChange={(e) => onChange({ ...routeDraft, submitPath: e.target.value })}
+            placeholder="/v1/chat/completions 或 /v1/messages"
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 font-mono"
+          />
+        </div>
+        <div>
+          <label
+            htmlFor="route-chat-cache-retention"
+            className="block font-medium text-slate-700 mb-1"
+          >
+            Prompt 缓存策略
+          </label>
+          <select
+            id="route-chat-cache-retention"
+            value={String(capabilityMetadata.cacheRetention ?? '')}
+            onChange={(e) =>
+              updateMeta((next) => {
+                if (e.target.value) next.cacheRetention = e.target.value;
+                else delete next.cacheRetention;
+              })
+            }
+            className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
+          >
+            <option value="">未配置</option>
+            <option value="none">none（不保留）</option>
+            <option value="short">short（短期缓存）</option>
+            <option value="long">long（长期缓存）</option>
+          </select>
+        </div>
+      </div>
+    </>
   );
 }

@@ -1,3 +1,5 @@
+import { InputMediaFormatsField } from './InputMediaFormatsField';
+import type { RouteDraftPull } from './RouteDraftPullAction';
 import type { ProviderOperation } from '../types';
 import type { RouteDraft } from './routeFormHelpers';
 import {
@@ -9,6 +11,7 @@ import {
 interface AudioRouteFormProps {
   operation: Extract<ProviderOperation, `audio.${string}`>;
   routeDraft: RouteDraft;
+  formatPull?: RouteDraftPull;
   drivers: string[];
   onChange: (next: RouteDraft) => void;
 }
@@ -28,7 +31,13 @@ function readRange(spec: Record<string, unknown>, key: string, fallback: RangeVa
   };
 }
 
-export function AudioRouteForm({ operation, routeDraft, drivers, onChange }: AudioRouteFormProps) {
+export function AudioRouteForm({
+  operation,
+  routeDraft,
+  drivers,
+  formatPull,
+  onChange,
+}: AudioRouteFormProps) {
   const protocol = AUDIO_OPERATION_PROTOCOLS[operation];
   const driverValue = String(routeDraft.driver ?? protocol.driver);
   const driverOptions =
@@ -36,7 +45,9 @@ export function AudioRouteForm({ operation, routeDraft, drivers, onChange }: Aud
   const isVoicesList = operation === 'audio.voices.list';
   const rawSpec = (routeDraft.paramSpec as Record<string, unknown> | undefined) ?? {};
   const spec =
-    !isVoicesList && Object.keys(rawSpec).length === 0 ? createDefaultAudioParamSpec() : rawSpec;
+    !isVoicesList && Object.keys(rawSpec).length === 0
+      ? createDefaultAudioParamSpec(operation)
+      : rawSpec;
 
   const speed = readRange(spec, 'speed', { min: 0.5, max: 2, default: 1 });
   const volume = readRange(spec, 'volume', { min: 0.01, max: 10, default: 1 });
@@ -203,6 +214,9 @@ export function AudioRouteForm({ operation, routeDraft, drivers, onChange }: Aud
             </div>
           </div>
 
+          {operation === 'audio.clone' && (
+            <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
+          )}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
             {(
               [

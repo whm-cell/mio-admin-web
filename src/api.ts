@@ -1,3 +1,11 @@
+import { CODE_LABELS } from './apiErrors';
+import type {
+  FormatPreviewItem,
+  FormatPublishItem,
+  InputFormatFetchItem,
+  InputFormatsPatch,
+  InputFormatTarget,
+} from './inputFormatTypes';
 import { PROVIDER_OPERATIONS } from './types';
 import type {
   AdminAccount,
@@ -55,6 +63,8 @@ import type {
   UserAuthProfile,
 } from './types';
 
+export { CODE_LABELS };
+
 export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
@@ -91,81 +101,19 @@ interface ModelMutationInput {
   callNotes?: string | null;
 }
 
-export const CODE_LABELS: Record<string, string> = {
-  USER_NOT_FOUND: '用户不存在',
-  ACCOUNT_DELETED: '该账号已注销，无法修改或恢复',
-  ACCOUNT_DISABLED: '该账号已禁用，无法继续操作',
-  TRIAL_ALREADY_CLAIMED: '该账号已登记领取，不能重复登记或修改标记',
-  TRIAL_NOT_ELIGIBLE: '该账号已无试用资格，请重新核对',
-  TRIAL_PHONE_MISMATCH: '手机号与账号当前已验证的号码不符，请重新核对',
-  NOTIFICATIONS_UNAVAILABLE: '后端未启用系统通知服务或通知数据库暂不可用',
-  ANNOUNCEMENT_NOT_FOUND: '未找到目标系统通知，可能已被删除',
-  ANNOUNCEMENT_INPUT_INVALID:
-    '通知内容或参数不合法，请检查标题（1–200 字）、正文（1–16000 字）与生效时间',
-  ADMIN_UNAUTHORIZED: '管理员登录已过期，请重新登录',
-  ADMIN_UNAVAILABLE: '管理服务暂不可用，请稍后重试',
-  MATERIAL_AUTH_UNAVAILABLE: '真人认证服务尚未就绪，请检查后端素材服务配置后刷新',
-  ADMIN_INVALID_CREDENTIALS: '用户名或密码错误',
-  ADMIN_PASSWORD_MISMATCH: '当前原始密码不正确',
-  ADMIN_USERNAME_TAKEN: '该用户名已被占用',
-  ADMIN_INPUT_INVALID: '输入参数格式不符合要求',
-  MODEL_ALREADY_EXISTS: '该模型 ID 已存在于平台模型主表中',
-  MODEL_NOT_FOUND: '未在平台模型主表中找到目标模型',
-  MODEL_ROUTE_REQUIRED: '请先发布并启用该型号的路由，再上架',
-  PLATFORM_DEFAULT_IN_USE: '该模型正作为平台默认模型使用，请先在顶部切换或清空平台默认后再操作',
-  SCENE_NOT_FOUND: '未找到目标垂直业务场景配置',
-  SCENE_BINDING_IN_USE: '该模型正被垂直业务场景绑定，请先在「动态模型配置」中解绑或替换后再操作',
-  MODEL_CONTEXT_WINDOW_REQUIRED: '对话模型必须先配置上下文窗口 (contextWindow)，才能设为平台默认',
-  MODEL_MAX_OUTPUT_TOKENS_REQUIRED:
-    '对话模型必须先配置最大输出 Token (maxOutputTokens)，才能设为平台默认',
-  MODEL_HIDDEN: '模型已隐藏，请先开启白名单可见后再设为平台默认',
-  MODEL_USAGE_UNSUPPORTED: '该模型不支持设为当前用途的默认模型',
-  MODEL_ROUTE_DISABLED: '该用途路由已停用，请先启用路由后再设为平台默认',
-  ADAPTER_PENDING: '该用途路由尚未就绪，暂不能设为平台默认',
-  TEMPLATE_KEY_TAKEN: '模板唯一标识 (templateKey) 已存在',
-  TEMPLATE_NOT_FOUND: '未找到目标快捷模板',
-  PROBE_KEY_REQUIRED: '请输入 OneLink API Key，或先保存一把常用探测 Key',
-  PROBE_CREDENTIAL_UNAVAILABLE: '已保存的探测 Key 无法解密，请重新输入并保存',
-  PROVIDER_KEY_INVALID: 'API Key 格式不合法（不能包含空白或掩码字符）',
-  ROUTE_INVALID: '协议路由参数校验未通过，请检查驱动路径、尺寸/张数或异步配置是否合法',
-  ROUTE_NOT_FOUND: '未找到目标模型路由记录',
-  REVISION_NOT_FOUND: '未找到目标历史版本记录',
-  REVISION_NOT_RESTORABLE: '删除类型的历史记录无路由快照，请选择上一条有效版本进行恢复',
-  SETTINGS_CONFLICT: '全局配置已被其他操作更新，请刷新最新配置后再保存',
-  ORIGIN_DENIED: '当前前端访问域名不在后端允许 Origin 列表内（检查 MIO_ADMIN_ALLOWED_ORIGINS）',
-  COMPUTE_OPS_UNAVAILABLE: '后端未启用计算 Worker 观测或计算观测服务暂不可用',
-  WORKER_NOT_FOUND: '未找到指定的计算 Worker 实例',
-  WORKER_NOT_OBSERVED: '该 Worker 实例尚无遥测快照，收到心跳后可调整并发上限',
-  WORKER_REVISION_CONFLICT: '其他操作员已更新该实例的配置修订，请刷新最新配置后重填',
-  WORKER_HARD_LIMIT_EXCEEDED: '提交上限超过该实例的部署硬上限，请检查总槽、编码与探测上限',
-  HARD_LIMIT_EXCEEDED: 'Worker 拒绝了配置：提交上限超出当前部署硬上限',
-  STALE_REVISION: 'Worker 已处理更新的修订，当前调限命令已过时',
-  INSTANCE_MISMATCH: 'Worker 实例身份与目标实例不一致',
-  LIMITS_INVALID: 'Worker 拒绝了无效并发上限配置',
-  QUERY_INVALID: '查询参数格式无效，请检查实例 ID、状态或任务 UUID',
-  BODY_INVALID: '提交的调限参数格式不合法，请输入非负整数',
-  ONELINK_SSO_NOT_CONFIGURED: '服务端尚未完成万联单点登录环境变量配置',
-  ONELINK_REGISTER_IN_PROGRESS: '万联客户端注册正在进行中，请稍候完成后再试',
-  ONELINK_SSO_UNAVAILABLE: '万联单点登录服务当前未启用或暂不可用',
-  ONELINK_CLIENT_NAME_INVALID: '万联客户端名称不符合上游校验规则',
-  ONELINK_CLIENT_TEMPLATE_MISSING: '万联上游缺少对应的客户端注册模板配置',
-  ONELINK_REGISTER_UPSTREAM_FAILED: '调用万联客户端注册上游接口失败，请结合 traceId 排查',
-  ONELINK_UNAVAILABLE: '万联登录当前未开启或暂不可用',
-  ONELINK_ALREADY_BOUND: '该登录方式已绑定，暂不能完成本次操作',
-  ONELINK_PENDING_NOT_FOUND: '未找到待确认的万联授权会话，或会话已过期，请重新发起',
-  ONELINK_PENDING_INVALID: '待确认的万联授权凭证无效，请重新发起万联授权',
-  ONELINK_PENDING_ALREADY_COMPLETED: '该次万联授权已完成处理，请刷新当前状态',
-  EXISTING_PHONE_NOT_FOUND: '未找到该手机号对应的已有 Mio 账号，请更换手机号或选择创建新账号',
-  SESSION_REQUIRED:
-    '需要 10 分钟内的有效 C 端登录会话才能执行绑定，请重新登录后再重新发起「绑定当前 C 端账号」',
-  INVALID_OTP: '验证码错误或已过期，请重新核对或再次获取',
-  INVALID_INPUT: '请求参数格式不合法，请检查输入后重试',
-  AUTH_UNAVAILABLE: '认证服务当前暂不可用，请稍后重试',
-  PHONE_CONFLICT: '该登录方式已绑定，暂不能完成本次操作',
-  SMS_UNAVAILABLE: '短信验证码服务当前未配置或已关闭',
-  SMS_RATE_LIMITED: '验证码发送过于频繁，请稍后再试',
-  UNAUTHORIZED: '当前未登录或会话已失效，请先登录',
-};
+interface RouteImportSummary {
+  total: number;
+  inserted: number;
+  updated: number;
+  unchanged: number;
+  revisions: {
+    id: string;
+    rawModelId: string;
+    operation: ProviderOperation;
+    declarationVersion: number;
+    action: string;
+  }[];
+}
 
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const headers = new Headers(init.headers);
@@ -339,6 +287,32 @@ export const adminApi = {
       ...(signal ? { signal } : {}),
     }),
 
+  fetchInputFormats: (targets: readonly InputFormatTarget[], signal?: AbortSignal) =>
+    request<{ items: InputFormatFetchItem[] }>('/models/fetch-input-formats', {
+      method: 'POST',
+      body: JSON.stringify({ targets }),
+      signal,
+    }),
+
+  exportInputFormats: () =>
+    request<InputFormatsPatch>('/models/input-formats/export', {
+      method: 'GET',
+      cache: 'no-store',
+    }),
+
+  previewInputFormats: (patch: InputFormatsPatch, signal?: AbortSignal) =>
+    request<{ items: FormatPreviewItem[] }>('/models/input-formats/preview', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+      signal,
+    }),
+
+  publishInputFormats: (patch: { schemaVersion: 1; items: FormatPublishItem[] }) =>
+    request<RouteImportSummary>('/models/input-formats/publish', {
+      method: 'POST',
+      body: JSON.stringify(patch),
+    }),
+
   listDiscoveryCandidates: () =>
     request<{
       totalProbeModels: number;
@@ -438,13 +412,7 @@ export const adminApi = {
     }),
 
   publishRoute: (route: Record<string, unknown>, summary?: string) =>
-    request<{
-      total: number;
-      inserted: number;
-      updated: number;
-      unchanged: number;
-      revisions: { id: string; declarationVersion: number; action: string }[];
-    }>('/routes', {
+    request<RouteImportSummary>('/routes', {
       method: 'POST',
       body: JSON.stringify({ route, ...(summary ? { summary } : {}) }),
     }),
@@ -454,12 +422,7 @@ export const adminApi = {
     summary?: string,
     expectedDeclarationVersions?: readonly number[],
   ) =>
-    request<{
-      total: number;
-      inserted: number;
-      updated: number;
-      unchanged: number;
-    }>('/routes', {
+    request<RouteImportSummary>('/routes', {
       method: 'POST',
       body: JSON.stringify({
         routes,

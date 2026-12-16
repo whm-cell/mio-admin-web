@@ -1,7 +1,7 @@
 import type { ProviderOperation } from '../types';
 import { AudioRouteForm } from './AudioRouteForm';
 import { ChatRouteForm } from './ChatRouteForm';
-import type { ChatSpecPull } from './ChatRouteForm';
+import type { RouteDraftPull } from './RouteDraftPullAction';
 import { ImageRouteForm } from './ImageRouteForm';
 import type { RouteDraft, RouteFormDrivers } from './routeFormHelpers';
 import { defaultRouteSourceVersion } from './routeFormHelpers';
@@ -17,7 +17,8 @@ interface RouteModalityFormProps {
     formats: string[];
   };
   onChange: (next: RouteDraft) => void;
-  specPull?: ChatSpecPull;
+  specPull?: RouteDraftPull;
+  formatPull?: RouteDraftPull;
 }
 
 export function RouteModalityForm({
@@ -27,6 +28,7 @@ export function RouteModalityForm({
   dynamicUiHints,
   onChange,
   specPull,
+  formatPull,
 }: RouteModalityFormProps) {
   const sourceKind =
     routeDraft.sourceKind === 'runtime-observation' ? 'runtime-observation' : 'protocol-reference';
@@ -39,6 +41,7 @@ export function RouteModalityForm({
     <div className="space-y-4 text-xs">
       {operation === 'chat' && (
         <ChatRouteForm
+          formatPull={formatPull}
           routeDraft={routeDraft}
           drivers={drivers.chat}
           onChange={onChange}
@@ -47,6 +50,7 @@ export function RouteModalityForm({
       )}
       {operation === 'image.generate' && (
         <ImageRouteForm
+          formatPull={formatPull}
           routeDraft={routeDraft}
           drivers={drivers.image}
           dynamicUiHints={dynamicUiHints}
@@ -54,13 +58,19 @@ export function RouteModalityForm({
         />
       )}
       {operation === 'video.generate' && (
-        <VideoRouteForm routeDraft={routeDraft} drivers={drivers.video ?? []} onChange={onChange} />
+        <VideoRouteForm
+          formatPull={formatPull}
+          routeDraft={routeDraft}
+          drivers={drivers.video ?? []}
+          onChange={onChange}
+        />
       )}
       {(operation === 'audio.voices.list' ||
         operation === 'audio.tts' ||
         operation === 'audio.clone') && (
         <AudioRouteForm
           operation={operation}
+          formatPull={formatPull}
           routeDraft={routeDraft}
           drivers={drivers.audio ?? []}
           onChange={onChange}
