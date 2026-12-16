@@ -14,7 +14,7 @@ import { ModelTableWorkspace } from './ModelTableWorkspace';
 import { OneLinkCandidatesPanel } from './OneLinkCandidatesPanel';
 import type { ProbeInfo } from './OneLinkProbeBar';
 import { OneLinkProbeBar } from './OneLinkProbeBar';
-import { CatalogMenu } from './PlatformDefaultsCard';
+import { ModelJsonMenu } from './ModelJsonMenu';
 
 const EMPTY_DRIVERS: TemplatesListResponse['drivers'] = {
   chat: [],
@@ -57,7 +57,6 @@ export function OneLinkModelsPage({
   const [error, setError] = useState<string | null>(null);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [recentImportedModelId, setRecentImportedModelId] = useState<string | null>(null);
-  const [batchJsonOpen, setBatchJsonOpen] = useState(false);
   const [statusPreset, setStatusPreset] = useState<'' | 'upstream_missing'>('');
   const probeRequest = useRef(0);
   const catalogRequest = useRef(0);
@@ -162,9 +161,15 @@ export function OneLinkModelsPage({
           >
             <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} /> 刷新
           </button>
-          <CatalogMenu
-            label="更多操作"
-            items={[{ label: '批量导入/导出路由 JSON', onSelect: () => setBatchJsonOpen(true) }]}
+          <ModelJsonMenu
+            allModels={allModels}
+            loading={loading}
+            fullCatalogError={fullCatalogError}
+            onPublished={(message) => {
+              setNotice(message);
+              setRecentImportedModelId(null);
+              void loadAll();
+            }}
           />
         </div>
       </div>
@@ -203,46 +208,17 @@ export function OneLinkModelsPage({
         </div>
       )}
 
-      {/* Sub-tab Switcher */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
-        <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
-          <button
-            type="button"
-            aria-pressed={subTab === 'imported'}
-            onClick={() => setSubTab('imported')}
-            className={`px-3 py-1 rounded-md font-medium tabular-nums cursor-pointer ${
-              subTab === 'imported' ? 'bg-indigo-600 text-white' : 'text-slate-600'
-            }`}
-          >
-            已入库 OneLink 模型 ({onelinkModels.length})
-          </button>
-          <button
-            type="button"
-            aria-pressed={subTab === 'candidates'}
-            onClick={() => setSubTab('candidates')}
-            className={`px-3 py-1 rounded-md font-medium tabular-nums cursor-pointer ${
-              subTab === 'candidates' ? 'bg-indigo-600 text-white' : 'text-slate-600'
-            }`}
-          >
-            待导入与已忽略候选 (
-            {newCandidateCount > 0 ? `${newCandidateCount} 待导入` : candidates.length})
-          </button>
-        </div>
-
-        {upstreamMissingCount > 0 && (
-          <button
-            type="button"
-            onClick={() => {
-              setSubTab('imported');
-              setStatusPreset((prev) => (prev === 'upstream_missing' ? '' : 'upstream_missing'));
-            }}
-            className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 hover:bg-amber-200/80 text-xs font-medium tabular-nums cursor-pointer"
-          >
-            上游已消失 {upstreamMissingCount}
-          </button>
-        )}
-      </div>
-
+      <OneLinkTabs
+        subTab={subTab}
+        setSubTab={setSubTab}
+        importedCount={onelinkModels.length}
+        newCandidateCount={newCandidateCount}
+        candidateCount={candidates.length}
+        upstreamMissingCount={upstreamMissingCount}
+        onToggleMissing={() =>
+          setStatusPreset((prev) => (prev === 'upstream_missing' ? '' : 'upstream_missing'))
+        }
+      />
       {subTab === 'imported' ? (
         <ModelTableWorkspace
           scopeItems={onelinkModels}
@@ -270,8 +246,6 @@ export function OneLinkModelsPage({
           onError={(msg) => setError(msg)}
           onJumpToOtherScope={onJumpToManual}
           onOpenRevisions={onOpenRevisions}
-          batchJsonOpen={batchJsonOpen}
-          onBatchJsonOpenChange={setBatchJsonOpen}
         />
       ) : (
         <OneLinkCandidatesPanel
@@ -293,6 +267,65 @@ export function OneLinkModelsPage({
           }}
           onError={(msg) => setError(msg)}
         />
+      )}
+    </div>
+  );
+}
+
+function OneLinkTabs({
+  subTab,
+  setSubTab,
+  importedCount,
+  newCandidateCount,
+  candidateCount,
+  upstreamMissingCount,
+  onToggleMissing,
+}: {
+  subTab: 'imported' | 'candidates';
+  setSubTab: (tab: 'imported' | 'candidates') => void;
+  importedCount: number;
+  newCandidateCount: number;
+  candidateCount: number;
+  upstreamMissingCount: number;
+  onToggleMissing: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 pb-2">
+      <div className="inline-flex rounded-lg border border-slate-200 bg-white p-0.5 text-xs">
+        <button
+          type="button"
+          aria-pressed={subTab === 'imported'}
+          onClick={() => setSubTab('imported')}
+          className={`px-3 py-1 rounded-md font-medium tabular-nums cursor-pointer ${
+            subTab === 'imported' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+          }`}
+        >
+          已入库 OneLink 模型 ({importedCount})
+        </button>
+        <button
+          type="button"
+          aria-pressed={subTab === 'candidates'}
+          onClick={() => setSubTab('candidates')}
+          className={`px-3 py-1 rounded-md font-medium tabular-nums cursor-pointer ${
+            subTab === 'candidates' ? 'bg-indigo-600 text-white' : 'text-slate-600'
+          }`}
+        >
+          待导入与已忽略候选 (
+          {newCandidateCount > 0 ? `${newCandidateCount} 待导入` : candidateCount})
+        </button>
+      </div>
+
+      {upstreamMissingCount > 0 && (
+        <button
+          type="button"
+          onClick={() => {
+            setSubTab('imported');
+            onToggleMissing();
+          }}
+          className="px-2 py-0.5 rounded bg-amber-100 text-amber-800 hover:bg-amber-200/80 text-xs font-medium tabular-nums cursor-pointer"
+        >
+          上游已消失 {upstreamMissingCount}
+        </button>
       )}
     </div>
   );

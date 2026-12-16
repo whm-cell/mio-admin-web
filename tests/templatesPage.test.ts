@@ -84,9 +84,9 @@ async function mountTemplates(items: RouteTemplateItem[]) {
   };
 }
 
-describe('route templates page', () => {
-  afterEach(() => vi.unstubAllGlobals());
+afterEach(() => vi.unstubAllGlobals());
 
+describe('route templates page', () => {
   it('renders every operation badge and starts a new template with an empty JSON editor', async () => {
     const ui = await mountTemplates(PROVIDER_OPERATIONS.map(databaseTemplate));
     for (const operation of PROVIDER_OPERATIONS) {
@@ -202,7 +202,9 @@ describe('route templates page', () => {
     fire(button(ui.modal(), '表单'), 'onClick');
     expect(renderToStaticMarkup(ui.modal())).toContain('模板协议操作类型');
   });
+});
 
+describe('image template protocols', () => {
   it.each([
     {
       driver: 'vidu-images',
@@ -388,6 +390,7 @@ describe('route templates page', () => {
             ...routeTemplate,
             paramSpec: {
               ...routeTemplate.paramSpec,
+              allowedInputImageTypes: ['image/jpeg', 'image/png', 'image/webp'],
               async: { operations: ['outpaint'], maxQueries: 200, maxAgeSeconds: 600 },
             },
           },
@@ -396,7 +399,9 @@ describe('route templates page', () => {
       },
     ]);
   });
+});
 
+describe('image resolution matrix', () => {
   it('renders matrix toggle chips with in-session pixel memory, folds raw pixel table, and strips obsolete OpenAI defaults', async () => {
     const matrixTemplate: RouteTemplateItem = {
       ...databaseTemplate('image.generate'),
@@ -561,4 +566,73 @@ describe('route templates page', () => {
     expect(saved.routeTemplate.paramSpec.allowedAspectRatios).toEqual(['1:1', '16:9']);
     expect(saved.routeTemplate.requestDefaults.defaultSize).toBeUndefined();
   });
+});
+
+describe('template input formats', () => {
+  it.each(PROVIDER_OPERATIONS)(
+    'saves a %s scaffold without a live-route pull action',
+    async (operation) => {
+      const ui = await mountTemplates([databaseTemplate('chat')]);
+      fire(button(ui.view(), '新建快捷模板'), 'onClick');
+      fire(button(ui.modal(), '表单'), 'onClick');
+      const change = (label: string, value: string) =>
+        fire(
+          element(ui.modal(), (node) => node.props['aria-label'] === label),
+          'onChange',
+          { target: { value } },
+        );
+      change('模板协议操作类型', operation);
+      let expected: Record<string, unknown> = {};
+      if (operation === 'chat') {
+        const vision = element(
+          ui.modal(),
+          (node) => node.type === 'label' && textContent(node).includes('支持视觉图片输入'),
+        );
+        fire(
+          element(vision, (node) => node.type === 'input'),
+          'onChange',
+          { target: { checked: true } },
+        );
+        fire(button(ui.modal(), 'PNG'), 'onClick');
+        expected = { capabilityMetadata: { allowedInputImageTypes: ['image/jpeg', 'image/webp'] } };
+      } else if (operation === 'image.generate') {
+        change('最大参考图张数', '1');
+        fire(button(ui.modal(), 'WebP'), 'onClick');
+        expected = { paramSpec: { allowedInputImageTypes: ['image/jpeg', 'image/png'] } };
+      } else if (operation === 'video.generate') {
+        change('参考视频上限', '1');
+        fire(button(ui.modal(), 'WebM'), 'onClick');
+        expected = {
+          paramSpec: {
+            parameters: {
+              maxInputs: 1,
+              allowedInputMedia: {
+                image: [],
+                video: ['video/mp4', 'video/quicktime', 'video/webm'],
+                audio: [],
+              },
+            },
+          },
+        };
+      } else if (operation === 'audio.clone') {
+        fire(button(ui.modal(), 'MP3'), 'onClick');
+        expected = { paramSpec: { allowedSampleTypes: ['audio/wav', 'audio/mp4'] } };
+      } else {
+        expect(textContent(ui.modal())).not.toContain('允许输入文件格式');
+      }
+      expect(textContent(ui.modal())).not.toContain('拉取官方格式');
+      ui.submit();
+      await vi.waitFor(() => expect(textContent(ui.view())).toContain('已新建快捷配置模板'));
+      expect(ui.writes()).toHaveLength(1);
+      expect(ui.writes()[0]).toMatchObject({
+        method: 'POST',
+        body: { routeTemplate: { operation, ...expected } },
+      });
+      if (operation === 'audio.tts' || operation === 'audio.voices.list') {
+        expect(ui.writes()[0].body).not.toHaveProperty(
+          'routeTemplate.paramSpec.allowedSampleTypes',
+        );
+      }
+    },
+  );
 });

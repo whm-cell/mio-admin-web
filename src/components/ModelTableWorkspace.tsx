@@ -1,4 +1,4 @@
-import { ArrowRight, Code2, Layers, Sparkles } from 'lucide-react';
+import { ArrowRight, Layers, Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { adminApi } from '../api';
 import type {
@@ -13,7 +13,7 @@ import { BatchApplyTemplateModal } from './BatchApplyTemplateModal';
 import { BatchChatContextModal } from './BatchChatContextModal';
 import { BatchFetchSpecsModal } from './BatchFetchSpecsModal';
 import type { BatchSpecsTarget } from './BatchFetchSpecsModal';
-import { BatchRoutesJsonModal } from './BatchRoutesJsonModal';
+import { BatchFetchInputFormatsModal } from './BatchFetchInputFormatsModal';
 import { catalogErrorMessage, CreateModelModal, DeleteModelDialog } from './CreateModelModal';
 import { CatalogRow, MODEL_CATEGORY_LABELS } from './PlatformDefaultsCard';
 import { RouteEditorDrawer } from './RouteEditorDrawer';
@@ -75,8 +75,6 @@ interface ModelTableWorkspaceProps {
   onError: (message: string) => void;
   onJumpToOtherScope?: (query: string) => void;
   onOpenRevisions?: (rawModelId: string) => void;
-  batchJsonOpen: boolean;
-  onBatchJsonOpenChange: (open: boolean) => void;
 }
 
 export function ModelTableWorkspace({
@@ -101,20 +99,14 @@ export function ModelTableWorkspace({
   onError,
   onJumpToOtherScope,
   onOpenRevisions,
-  batchJsonOpen,
-  onBatchJsonOpenChange,
 }: ModelTableWorkspaceProps) {
   const [search, setSearch] = useState(initialSearch);
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<ModelStatusFilter>(initialStatus);
   const [visibilityFilter, setVisibilityFilter] = useState<'' | 'visible' | 'hidden'>('');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
-  const [visibilityPendingId, setVisibilityPendingId] = useState<string | null>(null);
-  const [savingDefault, setSavingDefault] = useState(false);
   const [deletingItem, setDeletingItem] = useState<AdminModelItem | null>(null);
   const [copyingItem, setCopyingItem] = useState<AdminModelItem | null>(null);
-  const [batchTemplateOpen, setBatchTemplateOpen] = useState(false);
-  const [batchChatOpen, setBatchChatOpen] = useState(false);
 
   useEffect(() => {
     if (initialSearch) setSearch(initialSearch);
@@ -146,56 +138,10 @@ export function ModelTableWorkspace({
       : [];
 
   const selectedModels = scopeItems.filter((item) => selectedIds.has(item.rawModelId));
-  const selectedChatModels = selectedModels.filter((item) => item.chatRoute !== null);
-  const selectedSpecsTargets = selectedChatModels.filter(
-    (item): item is AdminModelItem & BatchSpecsTarget => item.chatRouteMeta !== null,
-  );
   const editingModel =
     (editingModelId ? scopeItems.find((item) => item.rawModelId === editingModelId) : null) ??
     (editingModelId ? allModels.find((item) => item.rawModelId === editingModelId) : null) ??
     null;
-
-  async function handleToggleVisibility(item: AdminModelItem) {
-    if (visibilityPendingId) return;
-    setVisibilityPendingId(item.rawModelId);
-    try {
-      await adminApi.updateModel({
-        rawModelId: item.rawModelId,
-        userVisible: !item.policy.userVisible,
-      });
-      onNotice(
-        `模型 ${item.rawModelId} 已${item.policy.userVisible ? '对 C 端隐藏' : '对 C 端公开上架'}`,
-      );
-      await onRefreshAll();
-    } catch (err) {
-      onError(catalogErrorMessage(err, '切换可见性失败'));
-    } finally {
-      setVisibilityPendingId(null);
-    }
-  }
-
-  async function handleDefaultChange(usage: PlatformDefaultUsage, rawModelId: string | null) {
-    if (savingDefault) return false;
-    setSavingDefault(true);
-    try {
-      await adminApi.setPlatformDefault(usage, rawModelId);
-      onNotice(
-        rawModelId
-          ? `已将 ${rawModelId} 设为平台默认（${MODEL_CATEGORY_LABELS[usage]}）`
-          : `已清空平台默认（${MODEL_CATEGORY_LABELS[usage]}）`,
-      );
-      await onRefreshAll();
-      return true;
-    } catch (err) {
-      onError(catalogErrorMessage(err, '更新平台默认失败'));
-      return false;
-    } finally {
-      setSavingDefault(false);
-    }
-  }
-
-  const allVisibleSelected =
-    visibleItems.length > 0 && visibleItems.every((item) => selectedIds.has(item.rawModelId));
 
   return (
     <div className="space-y-3 text-xs">
@@ -269,56 +215,16 @@ export function ModelTableWorkspace({
         </div>
       </div>
 
-      {/* Batch Action Bar */}
       {selectedModels.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2">
-          <span className="font-medium text-indigo-900">已勾选 {selectedModels.length} 个模型</span>
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setBatchTemplateOpen(true)}
-              className="inline-flex items-center gap-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 font-medium cursor-pointer"
-            >
-              <Sparkles className="h-3.5 w-3.5" /> 批量套用快捷模板
-            </button>
-            <button
-              type="button"
-              disabled={selectedChatModels.length === 0}
-              onClick={() => setBatchChatOpen(true)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-1 font-medium disabled:opacity-40 cursor-pointer"
-            >
-              <Layers className="h-3.5 w-3.5" /> 批量设置上下文 ({selectedChatModels.length})
-            </button>
-            {selectedSpecsTargets.length > 0 && (
-              <BatchFetchSpecsModal
-                targets={selectedSpecsTargets}
-                disabled={loading || fullCatalogError !== null}
-                onRefreshCatalog={onRefreshAll}
-                onPublished={(message) => {
-                  setSelectedIds(new Set());
-                  onNotice(message);
-                  void onRefreshAll();
-                }}
-              />
-            )}
-            <button
-              type="button"
-              onClick={() => onBatchJsonOpenChange(true)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-1 font-medium cursor-pointer"
-            >
-              <Code2 className="h-3.5 w-3.5" /> 批量路由 JSON
-            </button>
-            <button
-              type="button"
-              onClick={() => setSelectedIds(new Set())}
-              className="px-2 py-1 text-slate-600 hover:text-slate-900 cursor-pointer"
-            >
-              取消选择
-            </button>
-          </div>
-        </div>
+        <BatchActions
+          selectedModels={selectedModels}
+          setSelectedIds={setSelectedIds}
+          disabled={loading || fullCatalogError !== null}
+          templates={templates}
+          onNotice={onNotice}
+          onRefreshAll={onRefreshAll}
+        />
       )}
-
       {/* Cross-source Search Hint */}
       {crossScopeMatches.length > 0 && onJumpToOtherScope && (
         <div className="rounded-xl border border-indigo-200 bg-indigo-50/60 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-indigo-900">
@@ -336,79 +242,20 @@ export function ModelTableWorkspace({
         </div>
       )}
 
-      {/* Table */}
-      <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto">
-        <table className="w-full min-w-[44rem] table-fixed text-left text-xs">
-          <thead>
-            <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
-              <th scope="col" className="py-2.5 pl-3 w-9">
-                <input
-                  type="checkbox"
-                  aria-label="全选当前列表模型"
-                  checked={allVisibleSelected}
-                  onChange={(e) => {
-                    if (e.target.checked) {
-                      setSelectedIds(new Set(visibleItems.map((item) => item.rawModelId)));
-                    } else {
-                      setSelectedIds(new Set());
-                    }
-                  }}
-                  className="size-4 accent-indigo-600"
-                />
-              </th>
-              <th scope="col" className="py-2.5 px-3 w-[38%]">
-                模型标识 / 来源与场景绑定
-              </th>
-              <th scope="col" className="py-2.5 px-3">
-                路由能力与就绪状态
-              </th>
-              <th scope="col" className="py-2.5 px-3 w-28">
-                C 端可见性
-              </th>
-              <th scope="col" className="py-2.5 px-3 text-right w-32">
-                操作
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-100">
-            {visibleItems.length === 0 ? (
-              <tr>
-                <td colSpan={5} className="py-12 text-center text-slate-400">
-                  {loading ? '正在加载模型列表…' : '当前筛选条件下暂无模型记录'}
-                </td>
-              </tr>
-            ) : (
-              visibleItems.map((item) => (
-                <CatalogRow
-                  key={item.rawModelId}
-                  item={item}
-                  platformDefaults={platformDefaults}
-                  savingDefault={savingDefault}
-                  visibilityPending={visibilityPendingId === item.rawModelId}
-                  selected={selectedIds.has(item.rawModelId)}
-                  selectionDisabled={false}
-                  selectionMode="all"
-                  onSelect={(checked) => {
-                    const next = new Set(selectedIds);
-                    if (checked) next.add(item.rawModelId);
-                    else next.delete(item.rawModelId);
-                    setSelectedIds(next);
-                  }}
-                  onEdit={() => onEditingModelIdChange(item.rawModelId)}
-                  onDelete={() => setDeletingItem(item)}
-                  onVisibility={() => void handleToggleVisibility(item)}
-                  onDefaultChange={handleDefaultChange}
-                  onCopyModel={() => setCopyingItem(item)}
-                  onOpenRevisions={
-                    onOpenRevisions ? () => onOpenRevisions(item.rawModelId) : undefined
-                  }
-                />
-              ))
-            )}
-          </tbody>
-        </table>
-      </div>
-
+      <ModelTable
+        visibleItems={visibleItems}
+        loading={loading}
+        platformDefaults={platformDefaults}
+        selectedIds={selectedIds}
+        setSelectedIds={setSelectedIds}
+        onEditingModelIdChange={onEditingModelIdChange}
+        setCopyingItem={setCopyingItem}
+        setDeletingItem={setDeletingItem}
+        onRefreshAll={onRefreshAll}
+        onNotice={onNotice}
+        onError={onError}
+        onOpenRevisions={onOpenRevisions}
+      />
       {editingModel && (
         <RouteEditorDrawer
           key={editingModel.rawModelId}
@@ -459,54 +306,245 @@ export function ModelTableWorkspace({
           }}
         />
       )}
+    </div>
+  );
+}
+
+function BatchActions({
+  selectedModels,
+  setSelectedIds,
+  disabled,
+  templates,
+  onNotice,
+  onRefreshAll,
+}: Pick<ModelTableWorkspaceProps, 'templates' | 'onNotice' | 'onRefreshAll'> & {
+  selectedModels: AdminModelItem[];
+  setSelectedIds: (ids: Set<string>) => void;
+  disabled: boolean;
+}) {
+  const [batchTemplateOpen, setBatchTemplateOpen] = useState(false);
+  const [batchChatOpen, setBatchChatOpen] = useState(false);
+  const selectedChatModels = selectedModels.filter((item) => item.chatRoute !== null);
+  const selectedSpecsTargets = selectedChatModels.filter(
+    (item): item is AdminModelItem & BatchSpecsTarget => item.chatRouteMeta !== null,
+  );
+
+  function published(message: string) {
+    setSelectedIds(new Set());
+    onNotice(message);
+    void onRefreshAll();
+  }
+  return (
+    <>
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-indigo-200 bg-indigo-50/70 px-4 py-2">
+        <span className="font-medium text-indigo-900">已勾选 {selectedModels.length} 个模型</span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setBatchTemplateOpen(true)}
+            className="inline-flex items-center gap-1 rounded-md bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1 font-medium cursor-pointer"
+          >
+            <Sparkles className="h-3.5 w-3.5" /> 批量套用快捷模板
+          </button>
+          <button
+            type="button"
+            disabled={selectedChatModels.length === 0}
+            onClick={() => setBatchChatOpen(true)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 py-1 font-medium disabled:opacity-40 cursor-pointer"
+          >
+            <Layers className="h-3.5 w-3.5" /> 批量设置上下文 ({selectedChatModels.length})
+          </button>
+          {selectedSpecsTargets.length > 0 && (
+            <BatchFetchSpecsModal
+              targets={selectedSpecsTargets}
+              disabled={disabled}
+              onRefreshCatalog={onRefreshAll}
+              onPublished={published}
+            />
+          )}
+          <BatchFetchInputFormatsModal
+            models={selectedModels}
+            disabled={disabled}
+            onPublished={published}
+          />
+          <button
+            type="button"
+            onClick={() => setSelectedIds(new Set())}
+            className="px-2 py-1 text-slate-600 hover:text-slate-900 cursor-pointer"
+          >
+            取消选择
+          </button>
+        </div>
+      </div>
 
       {batchTemplateOpen && (
         <BatchApplyTemplateModal
           targets={selectedModels}
           templates={templates}
           onClose={() => setBatchTemplateOpen(false)}
-          onPublished={(msg) => {
-            setBatchTemplateOpen(false);
-            setSelectedIds(new Set());
-            onNotice(msg);
-            void onRefreshAll();
-          }}
+          onPublished={published}
         />
       )}
-
       {batchChatOpen && (
         <BatchChatContextModal
           targets={selectedChatModels}
           onClose={() => setBatchChatOpen(false)}
           onRemoveTarget={(id) =>
-            setSelectedIds((prev) => {
-              const next = new Set(prev);
-              next.delete(id);
-              return next;
-            })
+            setSelectedIds(
+              new Set(selectedModels.map((item) => item.rawModelId).filter((key) => key !== id)),
+            )
           }
-          onPublished={(msg) => {
-            setBatchChatOpen(false);
-            setSelectedIds(new Set());
-            onNotice(msg);
-            void onRefreshAll();
-          }}
+          onPublished={published}
         />
       )}
+    </>
+  );
+}
 
-      {batchJsonOpen && (
-        <BatchRoutesJsonModal
-          fullItems={allModels}
-          fullCatalogPending={loading}
-          fullCatalogError={fullCatalogError}
-          onClose={() => onBatchJsonOpenChange(false)}
-          onPublished={(msg) => {
-            onBatchJsonOpenChange(false);
-            onNotice(msg);
-            void onRefreshAll();
-          }}
-        />
-      )}
+function ModelTable({
+  visibleItems,
+  loading,
+  platformDefaults,
+  selectedIds,
+  setSelectedIds,
+  onEditingModelIdChange,
+  setCopyingItem,
+  setDeletingItem,
+  onRefreshAll,
+  onNotice,
+  onError,
+  onOpenRevisions,
+}: Pick<
+  ModelTableWorkspaceProps,
+  | 'loading'
+  | 'platformDefaults'
+  | 'onEditingModelIdChange'
+  | 'onRefreshAll'
+  | 'onNotice'
+  | 'onError'
+  | 'onOpenRevisions'
+> & {
+  visibleItems: AdminModelItem[];
+  selectedIds: Set<string>;
+  setSelectedIds: (ids: Set<string>) => void;
+  setCopyingItem: (model: AdminModelItem) => void;
+  setDeletingItem: (model: AdminModelItem) => void;
+}) {
+  const [visibilityPendingId, setVisibilityPendingId] = useState<string | null>(null);
+  const [savingDefault, setSavingDefault] = useState(false);
+  async function handleToggleVisibility(item: AdminModelItem) {
+    if (visibilityPendingId) return;
+    setVisibilityPendingId(item.rawModelId);
+    try {
+      await adminApi.updateModel({
+        rawModelId: item.rawModelId,
+        userVisible: !item.policy.userVisible,
+      });
+      onNotice(
+        `模型 ${item.rawModelId} 已${item.policy.userVisible ? '对 C 端隐藏' : '对 C 端公开上架'}`,
+      );
+      await onRefreshAll();
+    } catch (err) {
+      onError(catalogErrorMessage(err, '切换可见性失败'));
+    } finally {
+      setVisibilityPendingId(null);
+    }
+  }
+
+  async function handleDefaultChange(usage: PlatformDefaultUsage, rawModelId: string | null) {
+    if (savingDefault) return false;
+    setSavingDefault(true);
+    try {
+      await adminApi.setPlatformDefault(usage, rawModelId);
+      onNotice(
+        rawModelId
+          ? `已将 ${rawModelId} 设为平台默认（${MODEL_CATEGORY_LABELS[usage]}）`
+          : `已清空平台默认（${MODEL_CATEGORY_LABELS[usage]}）`,
+      );
+      await onRefreshAll();
+      return true;
+    } catch (err) {
+      onError(catalogErrorMessage(err, '更新平台默认失败'));
+      return false;
+    } finally {
+      setSavingDefault(false);
+    }
+  }
+
+  const allVisibleSelected =
+    visibleItems.length > 0 && visibleItems.every((item) => selectedIds.has(item.rawModelId));
+
+  return (
+    <div className="rounded-xl border border-slate-200 bg-white overflow-x-auto">
+      <table className="w-full min-w-[44rem] table-fixed text-left text-xs">
+        <thead>
+          <tr className="bg-slate-50 border-b border-slate-200 text-slate-500">
+            <th scope="col" className="py-2.5 pl-3 w-9">
+              <input
+                type="checkbox"
+                aria-label="全选当前列表模型"
+                checked={allVisibleSelected}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setSelectedIds(new Set(visibleItems.map((item) => item.rawModelId)));
+                  } else {
+                    setSelectedIds(new Set());
+                  }
+                }}
+                className="size-4 accent-indigo-600"
+              />
+            </th>
+            <th scope="col" className="py-2.5 px-3 w-[38%]">
+              模型标识 / 来源与场景绑定
+            </th>
+            <th scope="col" className="py-2.5 px-3">
+              路由能力与就绪状态
+            </th>
+            <th scope="col" className="py-2.5 px-3 w-28">
+              C 端可见性
+            </th>
+            <th scope="col" className="py-2.5 px-3 text-right w-32">
+              操作
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100">
+          {visibleItems.length === 0 ? (
+            <tr>
+              <td colSpan={5} className="py-12 text-center text-slate-400">
+                {loading ? '正在加载模型列表…' : '当前筛选条件下暂无模型记录'}
+              </td>
+            </tr>
+          ) : (
+            visibleItems.map((item) => (
+              <CatalogRow
+                key={item.rawModelId}
+                item={item}
+                platformDefaults={platformDefaults}
+                savingDefault={savingDefault}
+                visibilityPending={visibilityPendingId === item.rawModelId}
+                selected={selectedIds.has(item.rawModelId)}
+                selectionDisabled={false}
+                selectionMode="all"
+                onSelect={(checked) => {
+                  const next = new Set(selectedIds);
+                  if (checked) next.add(item.rawModelId);
+                  else next.delete(item.rawModelId);
+                  setSelectedIds(next);
+                }}
+                onEdit={() => onEditingModelIdChange(item.rawModelId)}
+                onDelete={() => setDeletingItem(item)}
+                onVisibility={() => void handleToggleVisibility(item)}
+                onDefaultChange={handleDefaultChange}
+                onCopyModel={() => setCopyingItem(item)}
+                onOpenRevisions={
+                  onOpenRevisions ? () => onOpenRevisions(item.rawModelId) : undefined
+                }
+              />
+            ))
+          )}
+        </tbody>
+      </table>
     </div>
   );
 }
