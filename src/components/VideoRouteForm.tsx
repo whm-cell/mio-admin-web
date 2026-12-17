@@ -284,9 +284,17 @@ function VideoParameterFields({
   updateParams: (patch: Record<string, unknown>) => void;
 }) {
   const durations = Array.isArray(parameters.durations) ? parameters.durations : [];
+  const referenceDurations = Array.isArray(parameters.referenceDurations)
+    ? parameters.referenceDurations
+    : [];
   const hasAutomatic = durations.includes(-1);
-  const supportsAutomatic = hasAutomatic || templateAllowsAutomaticDuration(protocolTemplate);
+  const hasRefAutomatic = referenceDurations.includes(-1);
+  const supportsAutomatic =
+    hasAutomatic || hasRefAutomatic || templateAllowsAutomaticDuration(protocolTemplate);
   const fixedDurations = hasAutomatic ? durations.filter((value) => value !== -1) : durations;
+  const fixedRefDurations = hasRefAutomatic
+    ? referenceDurations.filter((value) => value !== -1)
+    : referenceDurations;
   return (
     <>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -344,17 +352,31 @@ function VideoParameterFields({
           </label>
           <input
             type="text"
-            value={
-              Array.isArray(parameters.referenceDurations)
-                ? parameters.referenceDurations.join(', ')
-                : ''
-            }
-            onChange={(e) =>
-              updateParams({ referenceDurations: parsePositiveIntCsv(e.target.value) })
-            }
-            placeholder="留空复用允许时长"
+            aria-label="参考模式专属时长"
+            value={fixedRefDurations.join(', ')}
+            onChange={(e) => {
+              const values = parsePositiveIntCsv(e.target.value);
+              updateParams({ referenceDurations: hasRefAutomatic ? [-1, ...values] : values });
+            }}
+            placeholder={hasRefAutomatic ? '留空仅使用智能时长' : '留空复用允许时长'}
             className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
           />
+          {supportsAutomatic && (
+            <label className="mt-2 flex items-center gap-1.5 text-slate-700">
+              <input
+                type="checkbox"
+                checked={hasRefAutomatic}
+                onChange={(e) =>
+                  updateParams({
+                    referenceDurations: e.target.checked
+                      ? [-1, ...fixedRefDurations]
+                      : fixedRefDurations,
+                  })
+                }
+              />
+              参考模式允许智能时长
+            </label>
+          )}
         </div>
       </div>
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">

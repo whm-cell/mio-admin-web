@@ -105,12 +105,11 @@ export function BatchApplyTemplateModal({
         <label className="block space-y-1">
           <span className="font-medium text-slate-700">选择快捷配置模板</span>
           <select
-            className={inputClass + ' cursor-pointer'}
+            className={inputClass + ' enabled:cursor-pointer disabled:bg-slate-50'}
             value={templateId}
-            disabled={submitting}
+            disabled={submitting || templates.length === 0}
             onChange={(event) => setTemplateId(event.target.value)}
           >
-            {templates.length === 0 && <option value="">当前无可用模板</option>}
             {templates.map((tpl) => (
               <option key={tpl.id} value={tpl.id}>
                 [{OPERATION_LABELS[tpl.operation]}] {tpl.label} ({tpl.driver})
@@ -118,6 +117,12 @@ export function BatchApplyTemplateModal({
             ))}
           </select>
         </label>
+
+        {templates.length === 0 && (
+          <p className="text-slate-600">
+            所选模型无共同适用的快捷模板，请按型号或协议分组后再批量套用。
+          </p>
+        )}
 
         {selectedTemplate && (
           <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-600 space-y-1">

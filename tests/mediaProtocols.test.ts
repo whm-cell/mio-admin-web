@@ -96,6 +96,19 @@ describe('model-bound media protocols', () => {
     const input = element(ui.view(), (e) => e.props['aria-label'] === '允许时长');
     expect(input.props.value).toBe('2, 3');
     fire(input, 'onChange', { target: { value: '3, 4' } });
+    const refLabel = element(
+      ui.view(),
+      (e) => e.type === 'label' && textContent(e.props.children) === '参考模式允许智能时长',
+    );
+    fire(
+      element(refLabel, (e) => e.type === 'input'),
+      'onChange',
+      { target: { checked: true } },
+    );
+    const refInput = () => element(ui.view(), (e) => e.props['aria-label'] === '参考模式专属时长');
+    fire(refInput(), 'onChange', { target: { value: '3' } });
+    expect(refInput().props.value).toBe('3');
+    fire(refInput(), 'onChange', { target: { value: '' } });
     fire(button(ui.view(), '首帧图生'), 'onClick');
     ui.fetchMock.mockResolvedValueOnce(json(video));
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
@@ -113,7 +126,7 @@ describe('model-bound media protocols', () => {
           submitPath: video.submitPath,
           queryPathTemplate: video.queryPathTemplate,
           paramSpec: {
-            parameters: { durations: [-1, 3, 4] },
+            parameters: { durations: [-1, 3, 4], referenceDurations: [-1] },
             supportedModes: video.supportedModes.filter((mode) => mode !== 'first_frame'),
           },
         },
@@ -297,7 +310,11 @@ describe('model-bound media protocols', () => {
       );
       const fixed = element(ui.view(), (e) => e.props['aria-label'] === '允许时长');
       expect(fixed.props.value).toBe('2, 3');
-      expect(textContent(ui.view())).toContain('允许智能时长');
+      expect(
+        allElements(ui.view())
+          .filter((e) => e.type === 'label')
+          .map((e) => textContent(e.props.children)),
+      ).toContain('允许智能时长');
       fire(fixed, 'onChange', { target: { value: '3, 5' } });
       fire(button(ui.view(), 'JSON'), 'onClick');
       expect(JSON.parse(String(jsonField(ui.view()).props.value))).toMatchObject({
@@ -306,25 +323,102 @@ describe('model-bound media protocols', () => {
     },
   );
 
+  it.each([
+    { name: 'matching template', items: [fixture(video)] },
+    { name: 'missing template', items: [] },
+    { name: 'renamed template', items: [fixture({ ...video, templateKey: 'renamed' })] },
+  ])('retains saved automatic reference duration with a $name', ({ items }) => {
+    const videoRoute = fixture(video).routeTemplate;
+    videoRoute.paramSpec = {
+      supportedModes: video.supportedModes,
+      parameters: { durations: [5], referenceDurations: [-1, 5] },
+    };
+    const ui = drawer({ ...unroutedModel, category: 'video', videoRoute }, items, undefined, [
+      video,
+    ]);
+    const fixed = element(ui.view(), (e) => e.props['aria-label'] === '参考模式专属时长');
+    expect(fixed.props.value).toBe('5');
+    expect(textContent(ui.view())).toContain('参考模式允许智能时长');
+    fire(fixed, 'onChange', { target: { value: '5, 10' } });
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toMatchObject({
+      paramSpec: { parameters: { durations: [5], referenceDurations: [-1, 5, 10] } },
+    });
+  });
+
+  it.each([
+    { before: [], checked: true, after: [-1] },
+    { before: [-1], checked: false, after: [] },
+    { before: [5], checked: true, after: [-1, 5] },
+    { before: [-1, 5], checked: false, after: [5] },
+  ])(
+    'toggles automatic reference duration from $before to $after',
+    ({ before, checked, after }) => {
+      const item = fixture(video);
+      item.routeTemplate.paramSpec = {
+        supportedModes: video.supportedModes,
+        parameters: { durations: [5], referenceDurations: [-1] },
+      };
+      const videoRoute = {
+        ...item.routeTemplate,
+        paramSpec: {
+          supportedModes: video.supportedModes,
+          parameters: { durations: [5], referenceDurations: before },
+        },
+      };
+      const ui = drawer({ ...unroutedModel, category: 'video', videoRoute }, [item], undefined, [
+        video,
+      ]);
+      const label = element(
+        ui.view(),
+        (e) => e.type === 'label' && textContent(e.props.children) === '参考模式允许智能时长',
+      );
+      const checkbox = element(label, (e) => e.type === 'input' && e.props.type === 'checkbox');
+      expect(checkbox.props.checked).toBe(!checked);
+      fire(checkbox, 'onChange', { target: { checked } });
+      fire(button(ui.view(), 'JSON'), 'onClick');
+      expect(JSON.parse(String(jsonField(ui.view()).props.value))).toMatchObject({
+        paramSpec: { parameters: { durations: [5], referenceDurations: after } },
+      });
+    },
+  );
+
   it('never substitutes another model-specific template using the same endpoint', () => {
     const other = { ...image, templateKey: 'other', modelIds: ['other-id'] };
     const ordinary = template('image.generate');
-    const library = [fixture(other), ordinary, fixture(image)];
+    const chat = template('chat');
+    const library = [fixture(other), ordinary, fixture(image), chat];
     expect(templatesForModels(library, [image, other], [{ rawModelId }])).toEqual([fixture(image)]);
     expect(
       templatesForModels(library, [image, other], [{ rawModelId }, { rawModelId: 'other-id' }]),
     ).toEqual([]);
     expect(
       templatesForModels(library, [image, other], [{ rawModelId: rawModelId + '-unknown' }]),
-    ).toEqual([ordinary]);
-    const chat = template('chat');
-    expect(
-      templatesForModels(
-        [...library, chat],
-        [image, other],
-        [{ rawModelId }, { rawModelId: 'other-id' }],
-      ),
-    ).toEqual([chat]);
+    ).toEqual([ordinary, chat]);
+    expect(templatesForModels([chat], [image], [{ rawModelId }])).toEqual([]);
+  });
+
+  it('disables batch application and suggests grouping when no template is shared', () => {
+    const protocols = [
+      { ...image, templateKey: 'flash', modelIds: ['gemini-2.5-flash-image'] },
+      { ...image, templateKey: 'pro', modelIds: ['gemini-3-pro-image-preview'] },
+    ];
+    const view = new HookFrame().render(() =>
+      BatchApplyTemplateModal({
+        targets: protocols.map((p) => ({ ...unroutedModel, rawModelId: p.modelIds[0] })),
+        templates: [...protocols.map(fixture), template('chat'), template('audio.tts')],
+        mediaProtocols: protocols,
+        onClose: vi.fn(),
+        onPublished: vi.fn(),
+      }),
+    );
+    const select = element(view, (e) => e.type === 'select');
+    expect(select.props.disabled).toBe(true);
+    expect(allElements(select).filter((e) => e.type === 'option')).toHaveLength(0);
+    expect(button(view, '确认批量套用 (2)').props.disabled).toBe(true);
+    expect(textContent(view)).toContain(
+      '所选模型无共同适用的快捷模板，请按型号或协议分组后再批量套用。',
+    );
   });
 
   it('presents registered protocols on the templates page without contacting suppliers', async () => {

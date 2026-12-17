@@ -48,16 +48,18 @@ export function templatesForModels(
     );
   }
   const shared = rules.find((p) => targets.every((t) => p.modelIds.includes(t.rawModelId)));
-  const otherOperations = templates.filter((tpl) => !isMediaOperation(tpl.operation));
-  if (!shared) return otherOperations;
+  if (!shared) return [];
   const exact = templates.find(
     (tpl) => tpl.templateKey === shared.templateKey && matchesProtocol(tpl.routeTemplate, shared),
   );
-  return exact ? [exact, ...otherOperations] : otherOperations;
+  return exact ? [exact] : [];
 }
 
 export function templateAllowsAutomaticDuration(template: RouteTemplateItem | undefined) {
   const spec = template?.routeTemplate.paramSpec as Record<string, unknown> | undefined;
   const params = spec?.parameters as Record<string, unknown> | undefined;
-  return Array.isArray(params?.durations) && params.durations.includes(-1);
+  return (
+    (Array.isArray(params?.durations) && params.durations.includes(-1)) ||
+    (Array.isArray(params?.referenceDurations) && params.referenceDurations.includes(-1))
+  );
 }
