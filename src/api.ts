@@ -69,12 +69,20 @@ export class ApiClientError extends Error {
   readonly status: number;
   readonly code: string;
   readonly claim?: AdminTrialClaim;
+  readonly detail?: string;
 
-  constructor(status: number, code: string, message: string, claim?: AdminTrialClaim) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    claim?: AdminTrialClaim,
+    detail?: string,
+  ) {
     super(message);
     this.status = status;
     this.code = code;
     this.claim = claim;
+    this.detail = detail;
   }
 }
 
@@ -129,20 +137,31 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let code = 'REQUEST_FAILED';
     let message = `请求失败 (HTTP ${response.status})`;
     let claim: AdminTrialClaim | undefined;
+    let detail: string | undefined;
     try {
       const data = (await response.json()) as {
-        error?: { code?: string; message?: string };
+        error?: { code?: string; message?: unknown };
         claim?: AdminTrialClaim;
       };
       if (data?.error?.code) {
         code = data.error.code;
-        message = CODE_LABELS[code] ?? data.error.message ?? message;
+        const rawDetail = typeof data.error.message === 'string' ? data.error.message.trim() : '';
+        if (
+          code === 'ROUTE_INVALID' &&
+          rawDetail &&
+          rawDetail !== 'Model route specification is invalid'
+        ) {
+          detail = rawDetail;
+          message = `${CODE_LABELS.ROUTE_INVALID}：${detail}`;
+        } else {
+          message = CODE_LABELS[code] ?? (rawDetail || message);
+        }
         if (code === 'TRIAL_ALREADY_CLAIMED' && response.status === 409) claim = data.claim;
       }
     } catch {
       // Ignore non-JSON error body
     }
-    throw new ApiClientError(response.status, code, message, claim);
+    throw new ApiClientError(response.status, code, message, claim, detail);
   }
   return (await response.json()) as T;
 }
