@@ -30,8 +30,8 @@ export function matchesProtocol(route: Record<string, unknown>, protocol: MediaP
   );
 }
 
-// Match a declared identity, never a vendor name or a model ID prefix. Keep compatible
-// user-created copies, but never suggest another model's dedicated preset.
+// A shared endpoint does not imply shared limits. Only the server-bound key
+// identifies a model's template and its recommended values.
 export function templatesForModels(
   templates: RouteTemplateItem[],
   protocols: MediaProtocol[] | undefined,
@@ -48,23 +48,12 @@ export function templatesForModels(
     );
   }
   const shared = rules.find((p) => targets.every((t) => p.modelIds.includes(t.rawModelId)));
-  if (!shared) return [];
-  const compatible = templates.filter((tpl) => {
-    if (!matchesProtocol(tpl.routeTemplate, shared)) return false;
-    if (tpl.templateKey === shared.templateKey) return true;
-    if (protocols.some((p) => p.templateKey === tpl.templateKey)) return false;
-    if (shared.operation === 'image.generate') return true;
-    const spec = tpl.routeTemplate.paramSpec as Record<string, unknown> | undefined;
-    return (
-      Array.isArray(spec?.supportedModes) &&
-      spec.supportedModes.length > 0 &&
-      spec.supportedModes.every((mode) => shared.supportedModes.includes(mode))
-    );
-  });
-  return compatible.sort(
-    (a, b) =>
-      Number(b.templateKey === shared.templateKey) - Number(a.templateKey === shared.templateKey),
+  const otherOperations = templates.filter((tpl) => !isMediaOperation(tpl.operation));
+  if (!shared) return otherOperations;
+  const exact = templates.find(
+    (tpl) => tpl.templateKey === shared.templateKey && matchesProtocol(tpl.routeTemplate, shared),
   );
+  return exact ? [exact, ...otherOperations] : otherOperations;
 }
 
 export function templateAllowsAutomaticDuration(template: RouteTemplateItem | undefined) {

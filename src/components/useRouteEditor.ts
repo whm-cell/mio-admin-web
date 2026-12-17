@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { parseRouteJson } from '../api';
 import type { AdminModelItem, MediaProtocol, ProviderOperation, RouteTemplateItem } from '../types';
-import { isMediaOperation, templatesForModels } from './mediaProtocols';
+import { templatesForModels } from './mediaProtocols';
 import { normalizeInputFormats, readChatCapabilities } from './inputMediaFormats';
 import { normalizeImageRouteDraft } from './ImageRouteForm';
 import type { RouteDraft, RouteFormDrivers } from './routeFormHelpers';
@@ -96,14 +96,7 @@ export function useRouteEditor(
   const targetModelId = model.rawModelId;
   const registered = mediaProtocols?.find((p) => p.modelIds.includes(targetModelId));
   const availableTemplates = useMemo(
-    () => [
-      ...templatesForModels(
-        templates.filter((t) => isMediaOperation(t.operation)),
-        mediaProtocols,
-        [model],
-      ),
-      ...templates.filter((t) => !isMediaOperation(t.operation)),
-    ],
+    () => templatesForModels(templates, mediaProtocols, [model]),
     [model, templates, mediaProtocols],
   );
 

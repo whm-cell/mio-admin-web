@@ -121,6 +121,8 @@ describe('model-bound media protocols', () => {
     });
     await vi.waitFor(() => expect(confirm().props.disabled).toBe(false));
     expect(textContent(ui.view())).toContain('协议预检通过');
+    expect(textContent(ui.view())).toContain('仅校验配置，未调用生成接口，无扣费');
+    expect(textContent(ui.view())).toContain('暂无有效实测记录');
     expect(textContent(ui.view())).toContain('GET ' + video.queryPathTemplate);
     fire(confirm(), 'onClick');
     await vi.waitFor(() => expect(ui.onSaved).toHaveBeenCalledOnce());
@@ -234,6 +236,76 @@ describe('model-bound media protocols', () => {
     expect(textContent(unknown.view())).toContain(template('video.generate').label);
   });
 
+  it('excludes unbound copies and their hints, leaving saved image routes editable after template deletion', () => {
+    const copy = fixture({ ...image, templateKey: 'copy-for-larger-model' });
+    copy.routeTemplate.paramSpec = {
+      ...(copy.routeTemplate.paramSpec as Record<string, unknown>),
+      maxReferenceImages: 14,
+      allowedSizes: ['1K', '4K'],
+    };
+    copy.uiHints.recommendedSizes = ['4K'];
+    const original = fixture(image);
+    const normal = drawer(unroutedModel, [copy, original], undefined, [image]);
+    expect(textContent(normal.view())).not.toContain(copy.label);
+    expect(textContent(normal.view())).not.toContain('4K');
+    expect(
+      element(normal.view(), (e) => e.props['aria-label'] === '最大参考图张数').props.max,
+    ).toBe(3);
+
+    const missing = drawer(unroutedModel, [copy], undefined, [image]);
+    expect(textContent(missing.view())).toContain('缺少对应快捷模板');
+    expect(jsonField(missing.view()).props.value).toBe('');
+
+    const existing = drawer(
+      { ...unroutedModel, imageRoute: original.routeTemplate },
+      [copy],
+      undefined,
+      [image],
+    );
+    expect(textContent(existing.view())).not.toContain('4K');
+    fire(
+      element(existing.view(), (e) => e.props['aria-label'] === '最大参考图张数'),
+      'onChange',
+      { target: { value: '2' } },
+    );
+    fire(button(existing.view(), 'JSON'), 'onClick');
+    expect(JSON.parse(String(jsonField(existing.view()).props.value))).toMatchObject({
+      paramSpec: {
+        maxReferenceImages: 2,
+        allowedSizes: ['1K'],
+        supportedOperations: ['generate', 'edit'],
+      },
+    });
+  });
+
+  it.each([
+    { name: 'missing template', items: [], protocols: [video] },
+    {
+      name: 'renamed copy',
+      items: [fixture({ ...video, templateKey: 'custom-copy' })],
+      protocols: [video],
+    },
+    { name: 'unavailable catalogue', items: [], protocols: undefined },
+  ])(
+    'preserves automatic duration when editing a saved route with $name',
+    ({ items, protocols }) => {
+      const ui = drawer(
+        { ...unroutedModel, category: 'video', videoRoute: fixture(video).routeTemplate },
+        items,
+        undefined,
+        protocols,
+      );
+      const fixed = element(ui.view(), (e) => e.props['aria-label'] === '允许时长');
+      expect(fixed.props.value).toBe('2, 3');
+      expect(textContent(ui.view())).toContain('允许智能时长');
+      fire(fixed, 'onChange', { target: { value: '3, 5' } });
+      fire(button(ui.view(), 'JSON'), 'onClick');
+      expect(JSON.parse(String(jsonField(ui.view()).props.value))).toMatchObject({
+        paramSpec: { parameters: { durations: [-1, 3, 5] } },
+      });
+    },
+  );
+
   it('never substitutes another model-specific template using the same endpoint', () => {
     const other = { ...image, templateKey: 'other', modelIds: ['other-id'] };
     const ordinary = template('image.generate');
@@ -245,6 +317,14 @@ describe('model-bound media protocols', () => {
     expect(
       templatesForModels(library, [image, other], [{ rawModelId: rawModelId + '-unknown' }]),
     ).toEqual([ordinary]);
+    const chat = template('chat');
+    expect(
+      templatesForModels(
+        [...library, chat],
+        [image, other],
+        [{ rawModelId }, { rawModelId: 'other-id' }],
+      ),
+    ).toEqual([chat]);
   });
 
   it('presents registered protocols on the templates page without contacting suppliers', async () => {

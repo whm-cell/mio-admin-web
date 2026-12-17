@@ -63,6 +63,7 @@ export function MediaRouteStatus({
           <span>已录入，待配置</span>
         )}
         <span>已验证用户 {verified} 人</span>
+        {verified === 0 && <span className="text-amber-800">暂无有效实测记录</span>}
       </div>
       {protocol && (
         <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
@@ -135,7 +136,7 @@ export function useMediaPreview(draft: RouteDraft | null, supported: boolean) {
         <div className="flex flex-wrap gap-x-2">
           <strong className="text-emerald-700">协议预检通过</strong>
           <span>{data.driver}</span>
-          <span>未调用生成接口，无扣费</span>
+          <span>仅校验配置，未调用生成接口，无扣费</span>
         </div>
         {!data.runtimeAvailable && <p className="text-amber-800">驱动未就绪，保存后仍无法生成。</p>}
         <ProtocolPaths protocol={data} />

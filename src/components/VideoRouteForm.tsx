@@ -283,9 +283,9 @@ function VideoParameterFields({
   parameters: Record<string, unknown>;
   updateParams: (patch: Record<string, unknown>) => void;
 }) {
-  const supportsAutomatic = templateAllowsAutomaticDuration(protocolTemplate);
   const durations = Array.isArray(parameters.durations) ? parameters.durations : [];
-  const hasAutomatic = supportsAutomatic && durations.includes(-1);
+  const hasAutomatic = durations.includes(-1);
+  const supportsAutomatic = hasAutomatic || templateAllowsAutomaticDuration(protocolTemplate);
   const fixedDurations = hasAutomatic ? durations.filter((value) => value !== -1) : durations;
   return (
     <>
