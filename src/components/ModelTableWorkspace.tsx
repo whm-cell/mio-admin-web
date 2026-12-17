@@ -61,6 +61,7 @@ interface ModelTableWorkspaceProps {
   fullCatalogError: string | null;
   platformDefaults: AdminPlatformDefaultItem[] | null;
   templates: RouteTemplateItem[];
+  mediaProtocols?: TemplatesListResponse['mediaProtocols'];
   drivers: TemplatesListResponse['drivers'];
   categories: Category[];
   loading: boolean;
@@ -85,6 +86,7 @@ export function ModelTableWorkspace({
   fullCatalogError,
   platformDefaults,
   templates,
+  mediaProtocols,
   drivers,
   categories,
   loading,
@@ -221,6 +223,7 @@ export function ModelTableWorkspace({
           setSelectedIds={setSelectedIds}
           disabled={loading || fullCatalogError !== null}
           templates={templates}
+          mediaProtocols={mediaProtocols}
           onNotice={onNotice}
           onRefreshAll={onRefreshAll}
         />
@@ -261,6 +264,7 @@ export function ModelTableWorkspace({
           key={editingModel.rawModelId}
           model={editingModel}
           templates={templates}
+          mediaProtocols={mediaProtocols}
           drivers={drivers}
           categories={categories}
           catalogRefreshAlert={null}
@@ -292,6 +296,7 @@ export function ModelTableWorkspace({
         <CreateModelModal
           categories={categories}
           templates={templates}
+          mediaProtocols={mediaProtocols}
           existingModels={allModels}
           initialCopyFrom={copyingItem}
           onClose={() => setCopyingItem(null)}
@@ -315,9 +320,10 @@ function BatchActions({
   setSelectedIds,
   disabled,
   templates,
+  mediaProtocols,
   onNotice,
   onRefreshAll,
-}: Pick<ModelTableWorkspaceProps, 'templates' | 'onNotice' | 'onRefreshAll'> & {
+}: Pick<ModelTableWorkspaceProps, 'templates' | 'mediaProtocols' | 'onNotice' | 'onRefreshAll'> & {
   selectedModels: AdminModelItem[];
   setSelectedIds: (ids: Set<string>) => void;
   disabled: boolean;
@@ -381,6 +387,7 @@ function BatchActions({
         <BatchApplyTemplateModal
           targets={selectedModels}
           templates={templates}
+          mediaProtocols={mediaProtocols}
           onClose={() => setBatchTemplateOpen(false)}
           onPublished={published}
         />

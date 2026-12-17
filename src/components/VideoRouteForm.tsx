@@ -1,3 +1,5 @@
+import type { MediaProtocol, RouteTemplateItem } from '../types';
+import { templateAllowsAutomaticDuration, mediaModeLabel } from './mediaProtocols';
 import { normalizeInputFormats } from './inputMediaFormats';
 import { InputMediaFormatsField } from './InputMediaFormatsField';
 import type { RouteDraftPull } from './RouteDraftPullAction';
@@ -12,6 +14,8 @@ import {
 } from './routeFormHelpers';
 
 interface VideoRouteFormProps {
+  protocol?: MediaProtocol;
+  protocolTemplate?: RouteTemplateItem;
   routeDraft: RouteDraft;
   formatPull?: RouteDraftPull;
   drivers: string[];
@@ -28,11 +32,20 @@ const NUMERIC_LIMIT_FIELDS = [
   { key: 'maxSubjectImages', label: '单主体图数', min: 0, max: 50 },
 ] as const;
 
-export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: VideoRouteFormProps) {
+export function VideoRouteForm({
+  routeDraft,
+  drivers,
+  formatPull,
+  onChange,
+  protocol,
+  protocolTemplate,
+}: VideoRouteFormProps) {
   const driverValue = String(routeDraft.driver ?? '');
   const driverOptions =
     driverValue && !drivers.includes(driverValue) ? [driverValue, ...drivers] : drivers;
-  const knownPaths = VIDEO_DRIVER_SUBMIT_PATHS[driverValue] ?? [];
+  const knownPaths = protocol
+    ? [protocol.submitPath]
+    : (VIDEO_DRIVER_SUBMIT_PATHS[driverValue] ?? []);
   const submitPathValue = String(routeDraft.submitPath ?? '');
   const paramSpec = (routeDraft.paramSpec as Record<string, unknown> | undefined) ?? {};
   const supportedModes = Array.isArray(paramSpec.supportedModes)
@@ -62,6 +75,10 @@ export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: Vi
   };
 
   const handleDriverChange = (nextDriver: string) => {
+    if (protocol) {
+      handleSubmitPathChange(protocol.submitPath);
+      return;
+    }
     const paths = VIDEO_DRIVER_SUBMIT_PATHS[nextDriver] ?? [];
     const nextSubmit = paths.includes(submitPathValue) ? submitPathValue : (paths[0] ?? '');
     const nextQuery = deriveVideoQueryPath(nextDriver, nextSubmit);
@@ -75,18 +92,23 @@ export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: Vi
   };
 
   const handleSubmitPathChange = (nextSubmit: string) => {
-    const nextQuery = deriveVideoQueryPath(driverValue, nextSubmit);
+    const nextQuery = protocol?.queryPathTemplate ?? deriveVideoQueryPath(driverValue, nextSubmit);
     onChange({
       ...routeDraft,
+      driver: protocol?.driver ?? driverValue,
       submitPath: nextSubmit,
       ...(nextQuery ? { queryPathTemplate: nextQuery } : {}),
     });
   };
 
   const toggleMode = (mode: string) => {
-    const nextModes = supportedModes.includes(mode)
-      ? supportedModes.filter((item) => item !== mode)
-      : [...supportedModes, mode];
+    const selected = protocol
+      ? supportedModes.filter((item) => protocol.supportedModes.includes(item))
+      : supportedModes;
+    const nextModes = selected.includes(mode)
+      ? selected.filter((item) => item !== mode)
+      : [...selected, mode];
+    if (protocol && nextModes.length === 0) return;
     updateVideoSpec({ ...paramSpec, supportedModes: nextModes }, nextModes);
   };
 
@@ -114,13 +136,14 @@ export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: Vi
         <div>
           <label className="block font-medium text-slate-700 mb-1">视频协议驱动</label>
           <select
+            aria-label="视频协议驱动"
             value={driverValue}
             onChange={(e) => handleDriverChange(e.target.value)}
             className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
           >
             {driverOptions.length === 0 && <option value="">未返回可用视频驱动</option>}
             {driverOptions.map((drv) => (
-              <option key={drv} value={drv}>
+              <option key={drv} value={drv} disabled={!!protocol && drv !== protocol.driver}>
                 {drv}
               </option>
             ))}
@@ -144,12 +167,15 @@ export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: Vi
           <label className="block font-medium text-slate-700 mb-1">提交路径</label>
           {knownPaths.length > 0 ? (
             <select
+              aria-label="提交路径"
               value={submitPathValue}
               onChange={(e) => handleSubmitPathChange(e.target.value)}
               className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
             >
               {!knownPaths.includes(submitPathValue) && submitPathValue && (
-                <option value={submitPathValue}>{submitPathValue}</option>
+                <option value={submitPathValue} disabled={!!protocol}>
+                  {submitPathValue}
+                </option>
               )}
               {knownPaths.map((p) => (
                 <option key={p} value={p}>
@@ -184,22 +210,26 @@ export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: Vi
       <div className="space-y-1.5 pt-3 border-t border-slate-100">
         <div className="font-medium text-slate-700">支持视频模式</div>
         <div className="flex flex-wrap gap-2">
-          {VIDEO_MODE_OPTIONS.map((mode) => {
-            const active = supportedModes.includes(mode.value);
+          {(protocol?.supportedModes ?? VIDEO_MODE_OPTIONS.map((m) => m.value)).map((mode) => {
+            const active = supportedModes.includes(mode);
+            const onlySelection =
+              active &&
+              protocol?.supportedModes.filter((m) => supportedModes.includes(m)).length === 1;
             return (
               <button
-                key={mode.value}
+                key={mode}
                 type="button"
-                title={mode.value}
+                title={mode}
+                disabled={onlySelection}
                 aria-pressed={active}
-                onClick={() => toggleMode(mode.value)}
-                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer transition ${
+                onClick={() => toggleMode(mode)}
+                className={`px-2.5 py-1 rounded-md border text-[11px] font-medium enabled:cursor-pointer transition ${
                   active
                     ? 'bg-indigo-600 text-white border-indigo-600'
                     : 'bg-white text-slate-600 border-slate-200 hover:border-slate-300'
                 }`}
               >
-                {mode.label}
+                {mediaModeLabel(mode)}
               </button>
             );
           })}
@@ -228,6 +258,7 @@ export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: Vi
         {parameters && (
           <div className="space-y-3 pt-2 border-t border-slate-200/80">
             <VideoParameterFields
+              protocolTemplate={protocolTemplate}
               parameters={parameters}
               updateParams={updateParams}
               routeDraft={routeDraft}
@@ -243,6 +274,7 @@ export function VideoRouteForm({ routeDraft, drivers, formatPull, onChange }: Vi
 
 function VideoParameterFields({
   parameters,
+  protocolTemplate,
   updateParams,
   routeDraft,
   onChange,
@@ -251,6 +283,10 @@ function VideoParameterFields({
   parameters: Record<string, unknown>;
   updateParams: (patch: Record<string, unknown>) => void;
 }) {
+  const supportsAutomatic = templateAllowsAutomaticDuration(protocolTemplate);
+  const durations = Array.isArray(parameters.durations) ? parameters.durations : [];
+  const hasAutomatic = supportsAutomatic && durations.includes(-1);
+  const fixedDurations = hasAutomatic ? durations.filter((value) => value !== -1) : durations;
   return (
     <>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -278,11 +314,29 @@ function VideoParameterFields({
           <label className="block font-medium text-slate-700 mb-1">允许时长（秒，逗号分隔）</label>
           <input
             type="text"
-            value={Array.isArray(parameters.durations) ? parameters.durations.join(', ') : ''}
-            onChange={(e) => updateParams({ durations: parsePositiveIntCsv(e.target.value) })}
+            aria-label="允许时长"
+            value={fixedDurations.join(', ')}
+            onChange={(e) => {
+              const values = parsePositiveIntCsv(e.target.value);
+              updateParams({ durations: hasAutomatic ? [-1, ...values] : values });
+            }}
             placeholder="如 5, 10"
             className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
           />
+          {supportsAutomatic && (
+            <label className="mt-2 flex items-center gap-1.5 text-slate-700">
+              <input
+                type="checkbox"
+                checked={hasAutomatic}
+                onChange={(e) =>
+                  updateParams({
+                    durations: e.target.checked ? [-1, ...fixedDurations] : fixedDurations,
+                  })
+                }
+              />
+              允许智能时长
+            </label>
+          )}
         </div>
         <div>
           <label className="block font-medium text-slate-700 mb-1">

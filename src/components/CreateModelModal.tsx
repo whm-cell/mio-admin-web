@@ -2,7 +2,8 @@ import { X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent, SyntheticEvent } from 'react';
 import { adminApi } from '../api';
-import type { AdminModelItem, Category, RouteTemplateItem } from '../types';
+import type { AdminModelItem, Category, MediaProtocol, RouteTemplateItem } from '../types';
+import { templatesForModels } from './mediaProtocols';
 import { MODEL_CATEGORY_LABELS } from './PlatformDefaultsCard';
 import { OPERATION_LABELS } from './providerOperations';
 
@@ -47,6 +48,7 @@ export function useCatalogDialog(
 interface CreateModelModalProps {
   categories: Category[];
   templates?: RouteTemplateItem[];
+  mediaProtocols?: MediaProtocol[];
   existingModels?: AdminModelItem[];
   initialCopyFrom?: AdminModelItem | null;
   onClose: () => void;
@@ -74,7 +76,8 @@ function collectRoutesFromModel(model: AdminModelItem, nextRawModelId: string) {
 
 export function CreateModelModal({
   categories,
-  templates = [],
+  templates: allTemplates = [],
+  mediaProtocols,
   existingModels = [],
   initialCopyFrom = null,
   onClose,
@@ -96,6 +99,10 @@ export function CreateModelModal({
   const dialogProps = useCatalogDialog('model-create-title', onClose, submitting, 'max-w-xl');
 
   const copySource = existingModels.find((m) => m.rawModelId === copySourceId) ?? initialCopyFrom;
+  const templates = templatesForModels(allTemplates, mediaProtocols, [
+    { rawModelId: rawModelId.trim() },
+  ]);
+  const tpl = templates.find((item) => item.id === templateId);
 
   function handleSelectCopySource(sourceId: string) {
     setCopySourceId(sourceId);
@@ -143,13 +150,10 @@ export function CreateModelModal({
         } else {
           secondaryNotice = `已新建手动模型 ${trimmedId}（源模型 ${copySource.rawModelId} 暂无可复制路由）`;
         }
-      } else if (templateId) {
-        const tpl = templates.find((item) => item.id === templateId);
-        if (tpl) {
-          const route = { ...structuredClone(tpl.routeTemplate), rawModelId: trimmedId };
-          await adminApi.publishRoute(route, `新建手动模型并套用模板 ${tpl.templateKey}`);
-          secondaryNotice = `已新建手动模型 ${trimmedId} 并套用模板「${tpl.label}」发布路由（默认隐藏）`;
-        }
+      } else if (tpl) {
+        const route = { ...structuredClone(tpl.routeTemplate), rawModelId: trimmedId };
+        await adminApi.publishRoute(route, `新建手动模型并套用模板 ${tpl.templateKey}`);
+        secondaryNotice = `已新建手动模型 ${trimmedId} 并套用模板「${tpl.label}」发布路由（默认隐藏）`;
       }
     } catch (err) {
       secondaryNotice = `模型 ${trimmedId} 已创建，但第二步路由写入失败（${catalogErrorMessage(err, '路由参数校验未通过')}），请在列表打开路由抽屉补配`;
@@ -251,7 +255,7 @@ export function CreateModelModal({
               </span>
               <select
                 className={inputClass + ' cursor-pointer'}
-                value={templateId}
+                value={tpl?.id ?? ''}
                 onChange={(event) => {
                   setTemplateId(event.target.value);
                   if (event.target.value) setOpenDrawer(false);

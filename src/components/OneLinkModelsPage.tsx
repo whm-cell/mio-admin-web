@@ -1,27 +1,14 @@
 import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminApi } from '../api';
-import type {
-  AdminModelItem,
-  AdminPlatformDefaultItem,
-  Category,
-  DiscoveryCandidateItem,
-  RouteTemplateItem,
-  TemplatesListResponse,
-} from '../types';
+import type { AdminModelItem, AdminPlatformDefaultItem, DiscoveryCandidateItem } from '../types';
 import { catalogErrorMessage } from './CreateModelModal';
 import { ModelTableWorkspace } from './ModelTableWorkspace';
 import { OneLinkCandidatesPanel } from './OneLinkCandidatesPanel';
 import type { ProbeInfo } from './OneLinkProbeBar';
 import { OneLinkProbeBar } from './OneLinkProbeBar';
 import { ModelJsonMenu } from './ModelJsonMenu';
-
-const EMPTY_DRIVERS: TemplatesListResponse['drivers'] = {
-  chat: [],
-  image: [],
-  video: [],
-  audio: [],
-};
+import { EMPTY_TEMPLATE_LIBRARY } from './mediaProtocols';
 
 interface OneLinkModelsPageProps {
   initialSearch?: string;
@@ -37,15 +24,8 @@ export function OneLinkModelsPage({
   const [subTab, setSubTab] = useState<'imported' | 'candidates'>('imported');
   const [allModels, setAllModels] = useState<AdminModelItem[]>([]);
   const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
-  const [templates, setTemplates] = useState<RouteTemplateItem[]>([]);
-  const [drivers, setDrivers] = useState<TemplatesListResponse['drivers']>(EMPTY_DRIVERS);
-  const [categories, setCategories] = useState<Category[]>([
-    'chat',
-    'image',
-    'video',
-    'voice',
-    'music',
-  ]);
+  const [{ items: templates, drivers, categories, mediaProtocols }, setLibrary] =
+    useState(EMPTY_TEMPLATE_LIBRARY);
   const [probe, setProbe] = useState<ProbeInfo | null>(null);
   const [probeStatusError, setProbeStatusError] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<DiscoveryCandidateItem[]>([]);
@@ -62,10 +42,7 @@ export function OneLinkModelsPage({
   const catalogRequest = useRef(0);
 
   const loadTemplates = useCallback(async () => {
-    const res = await adminApi.listTemplates();
-    setTemplates(res.items);
-    setDrivers(res.drivers);
-    setCategories(res.categories);
+    setLibrary(await adminApi.listTemplates());
   }, []);
 
   const loadProbeAndCandidates = useCallback(async () => {
@@ -228,6 +205,7 @@ export function OneLinkModelsPage({
           fullCatalogError={fullCatalogError}
           platformDefaults={platformDefaults}
           templates={templates}
+          mediaProtocols={mediaProtocols}
           drivers={drivers}
           categories={categories}
           loading={loading}
@@ -253,6 +231,7 @@ export function OneLinkModelsPage({
           cacheError={cacheError}
           categories={categories}
           templates={templates}
+          mediaProtocols={mediaProtocols}
           busy={probeBusy || loading}
           onActionDone={async (msg, importedSingleModelId) => {
             setNotice(msg);

@@ -1,4 +1,4 @@
-import type { ProviderOperation } from '../types';
+import type { MediaProtocol, ProviderOperation, RouteTemplateItem } from '../types';
 import { AudioRouteForm } from './AudioRouteForm';
 import { ChatRouteForm } from './ChatRouteForm';
 import type { RouteDraftPull } from './RouteDraftPullAction';
@@ -11,6 +11,8 @@ interface RouteModalityFormProps {
   operation: ProviderOperation;
   routeDraft: RouteDraft;
   drivers: RouteFormDrivers;
+  protocol?: MediaProtocol;
+  protocolTemplate?: RouteTemplateItem;
   dynamicUiHints: {
     sizes: string[];
     ratios: string[];
@@ -25,6 +27,8 @@ export function RouteModalityForm({
   operation,
   routeDraft,
   drivers,
+  protocol,
+  protocolTemplate,
   dynamicUiHints,
   onChange,
   specPull,
@@ -52,7 +56,9 @@ export function RouteModalityForm({
         <ImageRouteForm
           formatPull={formatPull}
           routeDraft={routeDraft}
-          drivers={drivers.image}
+          drivers={protocol ? [protocol.driver] : drivers.image}
+          protocol={protocol}
+          protocolTemplate={protocolTemplate}
           dynamicUiHints={dynamicUiHints}
           onChange={onChange}
         />
@@ -61,7 +67,9 @@ export function RouteModalityForm({
         <VideoRouteForm
           formatPull={formatPull}
           routeDraft={routeDraft}
-          drivers={drivers.video ?? []}
+          drivers={protocol ? [protocol.driver] : (drivers.video ?? [])}
+          protocol={protocol}
+          protocolTemplate={protocolTemplate}
           onChange={onChange}
         />
       )}

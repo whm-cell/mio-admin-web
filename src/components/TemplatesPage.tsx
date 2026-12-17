@@ -4,6 +4,7 @@ import type { FormEvent } from 'react';
 import { adminApi, parseRouteJson } from '../api';
 import { PROVIDER_OPERATIONS } from '../types';
 import type {
+  MediaProtocol,
   ProviderOperation,
   RouteTemplateItem,
   RouteTemplateUiHints,
@@ -18,6 +19,8 @@ import { OPERATION_LABELS } from './providerOperations';
 import type { RouteDraft } from './routeFormHelpers';
 import { createScaffoldRoute, imageRouteChoices, splitCsvTokens } from './routeFormHelpers';
 import { RouteModalityForm } from './RouteModalityForm';
+import { ProtocolPaths } from './MediaProtocolSummary';
+import { EMPTY_TEMPLATE_LIBRARY, matchesProtocol } from './mediaProtocols';
 
 type ModalityFilter = 'all' | 'chat' | 'image' | 'video' | 'voice';
 
@@ -37,15 +40,9 @@ function matchesModality(operation: ProviderOperation, filter: ModalityFilter): 
   return operation.startsWith('audio.');
 }
 
-const EMPTY_DRIVERS: TemplatesListResponse['drivers'] = {
-  chat: [],
-  image: [],
-  video: [],
-  audio: [],
-};
-
 interface TemplateModalProps {
   source?: RouteTemplateItem;
+  mediaProtocols?: MediaProtocol[];
   copy?: boolean;
   drivers: TemplatesListResponse['drivers'];
   onClose: () => void;
@@ -54,6 +51,7 @@ interface TemplateModalProps {
 
 function TemplateFormModal({
   source,
+  mediaProtocols,
   copy = false,
   drivers,
   onClose,
@@ -73,6 +71,9 @@ function TemplateFormModal({
   const [editorMode, setEditorMode] = useState<'visual' | 'json'>(source ? 'visual' : 'json');
   const [routeOperation, setRouteOperation] = useState<ProviderOperation>(
     source?.operation ?? 'image.generate',
+  );
+  const protocol = mediaProtocols?.find(
+    (p) => p.templateKey === source?.templateKey && p.operation === routeOperation,
   );
   const [routeDraft, setRouteDraft] = useState<RouteDraft | null>(() =>
     source ? { ...structuredClone(source.routeTemplate), operation: source.operation } : null,
@@ -255,6 +256,8 @@ function TemplateFormModal({
             <div className="rounded-xl border border-slate-200 bg-slate-50/40 p-4">
               <RouteModalityForm
                 operation={routeOperation}
+                protocol={protocol}
+                protocolTemplate={protocol ? source : undefined}
                 routeDraft={routeDraft}
                 drivers={drivers}
                 dynamicUiHints={dynamicHints}
@@ -417,9 +420,53 @@ function summarizeImageTemplate(routeTemplate: Record<string, unknown>): string[
   return pills;
 }
 
+function ProtocolList({
+  protocols,
+  templates,
+}: {
+  protocols: MediaProtocol[];
+  templates: RouteTemplateItem[];
+}) {
+  if (!protocols.length) return null;
+  return (
+    <details className="rounded-xl bg-white border border-slate-200 text-xs text-slate-700">
+      <summary className="cursor-pointer px-4 py-3 font-medium text-slate-900">
+        按型号查看媒体协议 ({protocols.length})
+      </summary>
+      <div className="border-t border-slate-100 divide-y divide-slate-100">
+        {protocols.map((p) => {
+          const template = templates.find(
+            (t) => t.templateKey === p.templateKey && matchesProtocol(t.routeTemplate, p),
+          );
+          return (
+            <div
+              key={p.templateKey + ':' + p.modelIds.join(',')}
+              className="grid gap-2 md:grid-cols-[2fr_3fr] px-4 py-3"
+            >
+              <div className="space-y-1">
+                <p className="font-medium">{template?.label ?? `缺少匹配模板 ${p.templateKey}`}</p>
+                <p className="flex flex-wrap gap-x-2">
+                  <span className="font-mono">{p.driver}</span>
+                  <span className={p.runtimeAvailable ? 'text-emerald-700' : 'text-amber-800'}>
+                    {p.runtimeAvailable ? '驱动可执行' : '驱动未就绪'}
+                  </span>
+                </p>
+                <p className="font-mono text-[11px] text-slate-500 break-all">
+                  {p.modelIds.join('、')}
+                </p>
+              </div>
+              <ProtocolPaths protocol={p} />
+            </div>
+          );
+        })}
+      </div>
+    </details>
+  );
+}
+
 export function TemplatesPage() {
-  const [templates, setTemplates] = useState<RouteTemplateItem[]>([]);
-  const [drivers, setDrivers] = useState<TemplatesListResponse['drivers']>(EMPTY_DRIVERS);
+  const [{ items: templates, drivers, mediaProtocols }, setLibrary] =
+    useState(EMPTY_TEMPLATE_LIBRARY);
   const [modality, setModality] = useState<ModalityFilter>('all');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -434,9 +481,7 @@ export function TemplatesPage() {
     setLoading(true);
     setError(null);
     try {
-      const res = await adminApi.listTemplates();
-      setTemplates(res.items);
-      setDrivers(res.drivers);
+      setLibrary(await adminApi.listTemplates());
     } catch (err) {
       setError(err instanceof Error ? err.message : '加载快捷配置模板失败');
     } finally {
@@ -531,6 +576,10 @@ export function TemplatesPage() {
         </div>
       )}
 
+      <ProtocolList
+        protocols={mediaProtocols?.filter((p) => matchesModality(p.operation, modality)) ?? []}
+        templates={templates}
+      />
       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
         {visibleTemplates.length === 0 ? (
           <div className="col-span-full rounded-xl bg-white border border-slate-200 py-10 text-center text-xs text-slate-400">
@@ -635,6 +684,7 @@ export function TemplatesPage() {
       {modalState.open && (
         <TemplateFormModal
           source={modalState.source}
+          mediaProtocols={mediaProtocols}
           copy={modalState.copy}
           drivers={drivers}
           onClose={() => setModalState({ open: false })}

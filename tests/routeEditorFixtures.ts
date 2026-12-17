@@ -4,6 +4,7 @@ import { expect, vi } from 'vitest';
 import { RouteEditorDrawer } from '../src/components/RouteEditorDrawer';
 import { PROVIDER_OPERATIONS } from '../src/types';
 import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../src/types';
+import type { MediaProtocol } from '../src/types';
 export const rawModelId = 'fixture/multiple-routes';
 export const timestamp = '2026-12-05T05:00:00.000Z';
 
@@ -124,6 +125,7 @@ export function drawer(
   currentModel: AdminModelItem = model,
   templates = PROVIDER_OPERATIONS.map(template),
   specResponse?: () => Promise<Response>,
+  mediaProtocols?: MediaProtocol[],
 ) {
   const frame = new HookFrame();
   const onClose = vi.fn();
@@ -132,6 +134,7 @@ export function drawer(
   const props = {
     model: currentModel,
     templates,
+    mediaProtocols,
     drivers: {
       chat: [declaration('chat').driver],
       image: [declaration('image.generate').driver],

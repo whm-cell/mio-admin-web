@@ -1,3 +1,4 @@
+import type { MediaProtocol, RouteTemplateItem } from '../types';
 import { normalizeInputFormats } from './inputMediaFormats';
 import { InputMediaFormatsField } from './InputMediaFormatsField';
 import type { RouteDraftPull } from './RouteDraftPullAction';
@@ -23,6 +24,8 @@ import {
 } from './routeFormHelpers';
 
 interface ImageRouteFormProps {
+  protocol?: MediaProtocol;
+  protocolTemplate?: RouteTemplateItem;
   routeDraft: RouteDraft;
   formatPull?: RouteDraftPull;
   drivers: string[];
@@ -126,7 +129,9 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
 
   const openAi = driver === 'openai-images';
   const hasReferences = Number(nextSpec.maxReferenceImages ?? 0) > 0;
-  const canEdit = openAi && hasReferences;
+  const sharedEdit =
+    !known && Array.isArray(spec.supportedOperations) && spec.supportedOperations.includes('edit');
+  const canEdit = (openAi || sharedEdit) && hasReferences;
   const primaryOperation = isKlingExpand ? 'outpaint' : 'generate';
   const supportedOperations = canEdit ? ['generate', 'edit'] : [primaryOperation];
   const asyncDraft = nextSpec.async as ImageAsyncDraft | null | undefined;
@@ -173,6 +178,8 @@ export function normalizeImageRouteDraft(route: RouteDraft): RouteDraft {
 
 export function ImageRouteForm({
   routeDraft,
+  protocol,
+  protocolTemplate,
   drivers,
   dynamicUiHints,
   formatPull,
@@ -182,14 +189,19 @@ export function ImageRouteForm({
   const requestDefaults = (routeDraft.requestDefaults as Record<string, unknown> | undefined) ?? {};
   const outputSpec = (routeDraft.outputSpec as Record<string, unknown> | undefined) ?? {};
   const driverValue = String(routeDraft.driver ?? '');
-  const knownDriver = isKnownImageDriver(driverValue);
+  const knownDriver = isKnownImageDriver(driverValue) || protocolTemplate?.driver === driverValue;
   const supportsMatrix = driverValue === 'openai-images' || driverValue === 'volcengine-ark-images';
   const isVidu = driverValue === 'vidu-images';
   const isKling = driverValue === 'kling-images';
   const currentSubmitPath = String(routeDraft.submitPath ?? '');
   const klingEndpoint = isKling ? findKlingImageEndpoint(currentSubmitPath) : null;
   const isKlingExpand = klingEndpoint?.submitPath === KLING_IMAGE_EXPAND_PATH;
-  const maxRefLimit = klingEndpoint?.maxReferenceImages ?? 16;
+  const templateSpec = protocolTemplate?.routeTemplate.paramSpec as
+    Record<string, unknown> | undefined;
+  const maxRefLimit =
+    typeof templateSpec?.maxReferenceImages === 'number'
+      ? templateSpec.maxReferenceImages
+      : (klingEndpoint?.maxReferenceImages ?? 16);
   const resolutionMatrix = readResolutionMatrix(paramSpec);
   const updateRoute = (next: RouteDraft) => onChange(normalizeImageRouteDraft(next));
 
@@ -253,15 +265,29 @@ export function ImageRouteForm({
     });
   };
 
-  const sizeChips = [...new Set([...dynamicUiHints.sizes, ...allowedSizes])];
-  const ratioChips = [...new Set([...dynamicUiHints.ratios, ...allowedAspectRatios])];
+  const templateChoices = imageRouteChoices(protocolTemplate?.routeTemplate ?? {});
+  const sizeChips = [
+    ...new Set([...dynamicUiHints.sizes, ...templateChoices.recommendedSizes, ...allowedSizes]),
+  ];
+  const ratioChips = [
+    ...new Set([
+      ...dynamicUiHints.ratios,
+      ...templateChoices.recommendedAspectRatios,
+      ...allowedAspectRatios,
+    ]),
+  ];
   const maxRefImages = Number(paramSpec.maxReferenceImages ?? 0);
   const currentDefaultSize = String(requestDefaults.defaultSize ?? '');
   const isAsyncActive = Boolean(paramSpec.requiresAsync) || Boolean(asyncSpec);
 
   return (
     <div className="space-y-4 text-xs">
-      <ImageDriverFields routeDraft={routeDraft} drivers={drivers} updateRoute={updateRoute} />
+      <ImageDriverFields
+        routeDraft={routeDraft}
+        drivers={drivers}
+        updateRoute={updateRoute}
+        protocol={protocol}
+      />
       <div className="space-y-4 pt-3 border-t border-slate-100">
         <div className={`grid grid-cols-2 gap-3 ${isVidu ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}>
           {!isVidu && (
@@ -271,6 +297,7 @@ export function ImageRouteForm({
                 type="number"
                 {...IMAGE_OUTPUT_LIMITS}
                 aria-label="最大输出张数"
+                readOnly={templateSpec?.maxN === 1}
                 value={Number(paramSpec.maxN ?? 1)}
                 onChange={(e) => {
                   const maxN = Number(e.target.value);
@@ -300,7 +327,15 @@ export function ImageRouteForm({
               max={maxRefLimit}
               value={isKlingExpand ? 1 : maxRefImages}
               readOnly={isKlingExpand}
-              onChange={(e) => updateParamSpec({ maxReferenceImages: Number(e.target.value) })}
+              onChange={(e) => {
+                const maxReferenceImages = Number(e.target.value);
+                updateParamSpec({
+                  maxReferenceImages,
+                  ...(protocol && !maxRefImages && maxReferenceImages
+                    ? { supportedOperations: protocol.supportedModes }
+                    : {}),
+                });
+              }}
               className="w-full px-3 py-1.5 rounded-lg border border-slate-300"
             />
           </div>
@@ -394,6 +429,7 @@ export function ImageRouteForm({
           routeDraft={routeDraft}
           driverValue={driverValue}
           knownDriver={knownDriver}
+          fixedSubmitPath={protocol?.submitPath}
           isAsyncActive={isAsyncActive}
           maxRefImages={maxRefImages}
           fixedOutputFormat={String(outputSpec.fixedOutputFormat ?? '')}
@@ -414,9 +450,10 @@ export function ImageRouteForm({
 
 function ImageDriverFields({
   routeDraft,
+  protocol,
   drivers,
   updateRoute,
-}: Pick<ImageRouteFormProps, 'routeDraft' | 'drivers'> & {
+}: Pick<ImageRouteFormProps, 'routeDraft' | 'drivers' | 'protocol'> & {
   updateRoute: (next: RouteDraft) => void;
 }) {
   const driverValue = String(routeDraft.driver ?? '');
@@ -452,6 +489,7 @@ function ImageDriverFields({
     if (isKnownImageDriver(nextDriver)) {
       nextDraft.submitPath = IMAGE_DRIVER_DEFAULTS[nextDriver].submitPath;
     }
+    if (protocol) nextDraft.submitPath = protocol.submitPath;
     if (nextDriver !== 'openai-images') delete nextDraft.editPath;
     if (nextDriver === 'volcengine-ark-images' || nextDriver === 'openai-images') {
       delete nextDraft.queryPathTemplate;
@@ -470,7 +508,7 @@ function ImageDriverFields({
           className="w-full px-3 py-1.5 rounded-lg border border-slate-300 bg-white font-mono"
         >
           {driverOptions.map((drv) => (
-            <option key={drv} value={drv}>
+            <option key={drv} value={drv} disabled={!!protocol && drv !== protocol.driver}>
               {drv}
             </option>
           ))}

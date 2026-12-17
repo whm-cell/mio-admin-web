@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { adminApi } from '../api';
-import type { Category, DiscoveryCandidateItem, RouteTemplateItem } from '../types';
+import type { Category, DiscoveryCandidateItem, MediaProtocol, RouteTemplateItem } from '../types';
+import { templatesForModels } from './mediaProtocols';
 import { catalogErrorMessage } from './CreateModelModal';
 import { MODEL_CATEGORY_LABELS } from './PlatformDefaultsCard';
 import { OPERATION_LABELS } from './providerOperations';
@@ -19,6 +20,7 @@ interface OneLinkCandidatesPanelProps {
   cacheError: string | null;
   categories: Category[];
   templates: RouteTemplateItem[];
+  mediaProtocols?: MediaProtocol[];
   busy: boolean;
   onActionDone: (message: string, importedSingleModelId?: string) => Promise<void>;
   onOpenModel?: (rawModelId: string) => void;
@@ -34,7 +36,8 @@ export function OneLinkCandidatesPanel({
   candidates,
   cacheError,
   categories,
-  templates,
+  templates: allTemplates,
+  mediaProtocols,
   busy,
   onActionDone,
   onOpenModel,
@@ -68,13 +71,14 @@ export function OneLinkCandidatesPanel({
 
   const selectedItems = candidates.filter((item) => selectedIds.has(item.rawModelId));
   const selectedImportable = selectedItems.filter((item) => item.importState !== 'existing');
+  const templates = templatesForModels(allTemplates, mediaProtocols, selectedImportable);
+  const tpl = templates.find((item) => item.id === applyTemplateId);
   const selectedNew = selectedItems.filter((item) => item.importState === 'new');
   const selectedIgnored = selectedItems.filter((item) => item.importState === 'ignored');
   const working = busy || submitting;
 
   async function handleImport() {
     if (working || selectedImportable.length === 0) return;
-    const tpl = applyTemplateId ? templates.find((item) => item.id === applyTemplateId) : undefined;
     setSubmitting(true);
     try {
       const payload = selectedImportable.map(
@@ -271,7 +275,7 @@ export function OneLinkCandidatesPanel({
         <div className="flex flex-wrap items-center gap-2">
           <select
             aria-label="导入并套用快捷模板"
-            value={applyTemplateId}
+            value={tpl?.id ?? ''}
             disabled={working}
             onChange={(e) => setApplyTemplateId(e.target.value)}
             className="max-w-56 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs"

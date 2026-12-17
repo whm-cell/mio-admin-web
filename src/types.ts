@@ -285,7 +285,23 @@ export interface RouteTemplateItem {
   updatedAt: string;
 }
 
+export interface MediaRoutePreview {
+  driver: string;
+  submitPath: string;
+  queryPathTemplate: string | null;
+  supportedModes: string[];
+  requiredInputs: string[];
+  runtimeAvailable: boolean;
+}
+
+export interface MediaProtocol extends MediaRoutePreview {
+  operation: 'image.generate' | 'video.generate';
+  modelIds: string[];
+  templateKey: string;
+}
+
 export interface TemplatesListResponse {
+  mediaProtocols?: MediaProtocol[];
   drivers: {
     chat: string[];
     image: string[];

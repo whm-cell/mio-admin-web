@@ -2,13 +2,15 @@ import { X } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { adminApi } from '../api';
-import type { AdminModelItem, RouteTemplateItem } from '../types';
+import type { AdminModelItem, MediaProtocol, RouteTemplateItem } from '../types';
+import { templatesForModels } from './mediaProtocols';
 import { catalogErrorMessage, useCatalogDialog } from './CreateModelModal';
 import { OPERATION_LABELS } from './providerOperations';
 
 interface BatchApplyTemplateModalProps {
   targets: AdminModelItem[];
   templates: RouteTemplateItem[];
+  mediaProtocols?: MediaProtocol[];
   onClose: () => void;
   onPublished: (message: string) => void;
 }
@@ -20,10 +22,12 @@ const buttonClass =
 
 export function BatchApplyTemplateModal({
   targets,
-  templates,
+  templates: allTemplates,
+  mediaProtocols,
   onClose,
   onPublished,
 }: BatchApplyTemplateModalProps) {
+  const templates = templatesForModels(allTemplates, mediaProtocols, targets);
   const [templateId, setTemplateId] = useState(templates[0]?.id ?? '');
   const [summary, setSummary] = useState('');
   const [submitting, setSubmitting] = useState(false);

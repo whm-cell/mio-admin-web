@@ -35,6 +35,7 @@ import type {
   CustomProviderPolicy,
   CustomProviderPolicyUpdate,
   DiscoveryCandidateItem,
+  MediaRoutePreview,
   DiscoveryResult,
   DramaSettings,
   DramaSettingsUpdate,
@@ -428,6 +429,13 @@ export const adminApi = {
         ignoreFutureImports,
         ...(summary ? { summary } : {}),
       }),
+    }),
+
+  previewRoute: (route: Record<string, unknown>, signal?: AbortSignal) =>
+    request<MediaRoutePreview>('/routes/preview', {
+      method: 'POST',
+      signal,
+      body: JSON.stringify({ route }),
     }),
 
   publishRoute: (route: Record<string, unknown>, summary?: string) =>

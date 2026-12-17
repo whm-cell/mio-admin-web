@@ -1,5 +1,5 @@
 import type { parseRouteJson } from '../api';
-import type { ProviderOperation, TemplatesListResponse } from '../types';
+import type { MediaProtocol, ProviderOperation, TemplatesListResponse } from '../types';
 import { emptyInputFormats, sampleInputs } from './inputMediaFormats';
 import { readChatContextWindow } from './chatContextWindow';
 
@@ -279,6 +279,7 @@ export function createScaffoldRoute(
   operation: ProviderOperation,
   drivers: TemplatesListResponse['drivers'],
   rawModelId?: string,
+  protocol?: MediaProtocol,
 ): RouteDraft {
   const base: Record<string, unknown> = {
     providerType: 'onelink',
@@ -301,9 +302,9 @@ export function createScaffoldRoute(
     };
   }
   if (operation === 'image.generate') {
-    const driver = drivers.image[0] ?? '';
+    const driver = protocol?.driver ?? drivers.image[0] ?? '';
     const defaults = isKnownImageDriver(driver) ? IMAGE_DRIVER_DEFAULTS[driver] : null;
-    const submitPath = defaults?.submitPath ?? '';
+    const submitPath = protocol?.submitPath ?? defaults?.submitPath ?? '';
     const requiresAsync = defaults?.requiresAsync ?? false;
     const queryPathTemplate = deriveImageQueryPath(driver, submitPath);
     return {
@@ -343,9 +344,11 @@ export function createScaffoldRoute(
     };
   }
   if (operation === 'video.generate') {
-    const driver = drivers.video[0] ?? '';
-    const submitPath = VIDEO_DRIVER_SUBMIT_PATHS[driver]?.[0] ?? '';
-    const queryPathTemplate = deriveVideoQueryPath(driver, submitPath);
+    const driver = protocol?.driver ?? drivers.video[0] ?? '';
+    const submitPath = protocol?.submitPath ?? VIDEO_DRIVER_SUBMIT_PATHS[driver]?.[0] ?? '';
+    const queryPathTemplate =
+      protocol?.queryPathTemplate ?? deriveVideoQueryPath(driver, submitPath);
+    const modes = protocol?.supportedModes ?? ['text_to_video'];
     return {
       ...base,
       operation: 'video.generate',
@@ -355,13 +358,13 @@ export function createScaffoldRoute(
       submitPath,
       ...(queryPathTemplate ? { queryPathTemplate } : {}),
       paramSpec: {
-        supportedModes: ['text_to_video'],
+        supportedModes: modes,
         parameters: createEmptyVideoParameters(),
       },
       requestDefaults: {},
       outputSpec: {},
       capabilityMetadata: {
-        video: { modes: ['text_to_video'], cancellation: { supported: false } },
+        video: { modes, cancellation: { supported: false } },
       },
     };
   }

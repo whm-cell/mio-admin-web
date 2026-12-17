@@ -1,4 +1,5 @@
 import { Check, Eye, EyeOff } from 'lucide-react';
+import type { ReactNode } from 'react';
 import type { AdminModelItem, Category } from '../types';
 import { OPERATION_LABELS } from './providerOperations';
 import type { RouteDraft } from './routeFormHelpers';
@@ -167,6 +168,7 @@ export function ModelMetadataSection({
 }
 
 interface PublishDiffBoxProps {
+  preflight: { blocked: boolean; feedback: ReactNode };
   currentBaselineRoute: Record<string, unknown> | null;
   publishPreview: RouteDraft;
   changeSummary: string;
@@ -248,6 +250,7 @@ function summarizeRoutePublishDiff(
 }
 
 export function PublishDiffBox({
+  preflight,
   currentBaselineRoute,
   publishPreview,
   changeSummary,
@@ -266,6 +269,7 @@ export function PublishDiffBox({
         <span className="text-indigo-800">{diffSummary}</span>
       </div>
 
+      {preflight.feedback}
       <details className="rounded-lg border border-indigo-200/80 bg-white/80 px-3 py-2 text-[11px]">
         <summary className="cursor-pointer select-none font-medium text-slate-600">
           查看前后 JSON 差异
@@ -305,7 +309,7 @@ export function PublishDiffBox({
         </button>
         <button
           type="button"
-          disabled={publishing}
+          disabled={publishing || preflight.blocked}
           onClick={onConfirm}
           className="px-4 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 text-white text-xs font-medium cursor-pointer"
         >

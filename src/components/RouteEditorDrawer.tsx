@@ -15,7 +15,14 @@ import { adminApi } from '../api';
 import { hasMediaInputs } from './inputMediaFormats';
 import { routeForOperation, useRouteEditor } from './useRouteEditor';
 import { PROVIDER_OPERATIONS } from '../types';
-import type { AdminModelItem, Category, ProviderOperation, RouteTemplateItem } from '../types';
+import type {
+  AdminModelItem,
+  Category,
+  MediaProtocol,
+  ProviderOperation,
+  RouteTemplateItem,
+} from '../types';
+import { MediaRouteStatus, useMediaPreview } from './MediaProtocolSummary';
 import { OPERATION_LABELS } from './providerOperations';
 import { ModelMetadataSection, PublishDiffBox } from './RouteDrawerSections';
 import type { RouteFormDrivers } from './routeFormHelpers';
@@ -25,6 +32,7 @@ import { RouteModalityForm } from './RouteModalityForm';
 interface RouteEditorDrawerProps {
   model: AdminModelItem;
   templates: RouteTemplateItem[];
+  mediaProtocols?: MediaProtocol[];
   drivers: RouteFormDrivers;
   categories: Category[];
   catalogRefreshAlert: ReactNode;
@@ -37,6 +45,7 @@ interface RouteEditorDrawerProps {
 export function RouteEditorDrawer({
   model,
   templates,
+  mediaProtocols,
   drivers,
   categories,
   catalogRefreshAlert,
@@ -69,7 +78,7 @@ export function RouteEditorDrawer({
     setCallNotes(model.policy.callNotes ?? '');
   }, [model]);
 
-  const state = useRouteEditor(model, templates, drivers);
+  const state = useRouteEditor(model, templates, drivers, mediaProtocols);
   const { matchingTemplates, selectedTemplateId, applyTemplate } = state;
   const handleSaveModelMetadata = async () => {
     setSavingModel(true);
@@ -326,6 +335,15 @@ function RouteDraftFields({
           </div>
         </div>
       </div>
+      {state.supportsPreview && (
+        <MediaRouteStatus
+          model={model}
+          operation={activeOperation}
+          protocol={state.protocol}
+          missingTemplate={!!state.protocol && !state.protocolTemplate}
+          draft={routeDraft}
+        />
+      )}
       {editorMode === 'json' ? (
         <div className="space-y-2">
           {!jsonText.trim() && (
@@ -358,6 +376,8 @@ function RouteDraftFields({
       ) : (
         <RouteModalityForm
           operation={activeOperation}
+          protocol={state.protocol}
+          protocolTemplate={state.protocolTemplate}
           routeDraft={routeDraft}
           drivers={drivers}
           dynamicUiHints={dynamicUiHints}
@@ -400,6 +420,7 @@ function RouteEditorActions({
   const [savingTpl, setSavingTpl] = useState(false);
   const [changeSummary, setChangeSummary] = useState('');
   const [publishing, setPublishing] = useState(false);
+  const preflight = useMediaPreview(publishPreview, state.supportsPreview);
   const [deletingRoute, setDeletingRoute] = useState(false);
   const handleDeleteCurrentRoute = async () => {
     if (!currentBaselineRoute) return;
@@ -462,7 +483,7 @@ function RouteEditorActions({
   };
 
   const handleConfirmPublish = async () => {
-    if (!publishPreview || publishing) return;
+    if (!publishPreview || publishing || preflight.blocked) return;
     setPublishing(true);
     setRouteError(null);
     try {
@@ -523,6 +544,7 @@ function RouteEditorActions({
         <PublishDiffBox
           currentBaselineRoute={currentBaselineRoute}
           publishPreview={publishPreview}
+          preflight={preflight}
           changeSummary={changeSummary}
           publishing={publishing}
           onChangeSummary={setChangeSummary}

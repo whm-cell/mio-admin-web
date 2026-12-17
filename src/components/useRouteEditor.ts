@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { parseRouteJson } from '../api';
-import type { AdminModelItem, ProviderOperation, RouteTemplateItem } from '../types';
+import type { AdminModelItem, MediaProtocol, ProviderOperation, RouteTemplateItem } from '../types';
+import { isMediaOperation, templatesForModels } from './mediaProtocols';
 import { normalizeInputFormats, readChatCapabilities } from './inputMediaFormats';
 import { normalizeImageRouteDraft } from './ImageRouteForm';
 import type { RouteDraft, RouteFormDrivers } from './routeFormHelpers';
@@ -90,11 +91,28 @@ export function useRouteEditor(
   model: AdminModelItem,
   templates: RouteTemplateItem[],
   drivers: RouteFormDrivers,
+  mediaProtocols?: MediaProtocol[],
 ) {
   const targetModelId = model.rawModelId;
+  const registered = mediaProtocols?.find((p) => p.modelIds.includes(targetModelId));
+  const availableTemplates = useMemo(
+    () => [
+      ...templatesForModels(
+        templates.filter((t) => isMediaOperation(t.operation)),
+        mediaProtocols,
+        [model],
+      ),
+      ...templates.filter((t) => !isMediaOperation(t.operation)),
+    ],
+    [model, templates, mediaProtocols],
+  );
 
   const [editor, setEditor] = useState(() =>
-    startingEditor(model, preferredOperation(model), model.category === 'music' ? [] : templates),
+    startingEditor(
+      model,
+      registered?.operation ?? preferredOperation(model),
+      model.category === 'music' ? [] : availableTemplates,
+    ),
   );
   const {
     operation: activeOperation,
@@ -103,6 +121,7 @@ export function useRouteEditor(
     text: jsonText,
   } = editor;
   const routeDraft: RouteDraft = editor.route ?? { operation: activeOperation };
+  const protocol = registered?.operation === activeOperation ? registered : undefined;
   const [jsonError, setJsonError] = useState<string | null>(null);
 
   const [publishPreview, setPublishPreview] = useState<RouteDraft | null>(null);
@@ -116,7 +135,7 @@ export function useRouteEditor(
 
   const switchOperation = (operation: ProviderOperation) => {
     if (operation !== activeOperation) {
-      replaceEditor(startingEditor(model, operation, templates));
+      replaceEditor(startingEditor(model, operation, availableTemplates));
     }
   };
 
@@ -155,10 +174,13 @@ export function useRouteEditor(
     publishPreview?.operation ?? activeOperation,
   );
   const matchingTemplates = useMemo(
-    () => templates.filter((template) => template.operation === activeOperation),
-    [templates, activeOperation],
+    () => availableTemplates.filter((template) => template.operation === activeOperation),
+    [availableTemplates, activeOperation],
   );
 
+  const protocolTemplate = matchingTemplates.find(
+    (tpl) => tpl.templateKey === protocol?.templateKey,
+  );
   const dynamicUiHints = useMemo(() => {
     const activeDriver = String(routeDraft.driver ?? '');
     const selectedTpl = matchingTemplates.find((t) => t.id === selectedTemplateId);
@@ -223,6 +245,7 @@ export function useRouteEditor(
           audio: drivers.audio ?? [],
         },
         targetModelId,
+        protocol,
       );
       replaceEditor({
         ...editor,
@@ -250,6 +273,9 @@ export function useRouteEditor(
 
   return {
     editor,
+    protocol,
+    protocolTemplate,
+    supportsPreview: mediaProtocols !== undefined,
     activeOperation,
     selectedTemplateId,
     matchingTemplates,

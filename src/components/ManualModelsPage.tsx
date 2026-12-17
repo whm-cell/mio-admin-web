@@ -1,23 +1,11 @@
 import { Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { adminApi } from '../api';
-import type {
-  AdminModelItem,
-  AdminPlatformDefaultItem,
-  Category,
-  RouteTemplateItem,
-  TemplatesListResponse,
-} from '../types';
+import type { AdminModelItem, AdminPlatformDefaultItem } from '../types';
 import { catalogErrorMessage, CreateModelModal } from './CreateModelModal';
 import { ModelTableWorkspace } from './ModelTableWorkspace';
 import { ModelJsonMenu } from './ModelJsonMenu';
-
-const EMPTY_DRIVERS: TemplatesListResponse['drivers'] = {
-  chat: [],
-  image: [],
-  video: [],
-  audio: [],
-};
+import { EMPTY_TEMPLATE_LIBRARY } from './mediaProtocols';
 
 interface ManualModelsPageProps {
   initialSearch?: string;
@@ -32,15 +20,8 @@ export function ManualModelsPage({
 }: ManualModelsPageProps) {
   const [allModels, setAllModels] = useState<AdminModelItem[]>([]);
   const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
-  const [templates, setTemplates] = useState<RouteTemplateItem[]>([]);
-  const [drivers, setDrivers] = useState<TemplatesListResponse['drivers']>(EMPTY_DRIVERS);
-  const [categories, setCategories] = useState<Category[]>([
-    'chat',
-    'image',
-    'video',
-    'voice',
-    'music',
-  ]);
+  const [{ items: templates, drivers, categories, mediaProtocols }, setLibrary] =
+    useState(EMPTY_TEMPLATE_LIBRARY);
   const [loading, setLoading] = useState(true);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -50,10 +31,7 @@ export function ManualModelsPage({
   const catalogRequest = useRef(0);
 
   const loadTemplates = useCallback(async () => {
-    const res = await adminApi.listTemplates();
-    setTemplates(res.items);
-    setDrivers(res.drivers);
-    setCategories(res.categories);
+    setLibrary(await adminApi.listTemplates());
   }, []);
 
   const loadAll = useCallback(async () => {
@@ -144,6 +122,7 @@ export function ManualModelsPage({
         fullCatalogError={fullCatalogError}
         platformDefaults={platformDefaults}
         templates={templates}
+        mediaProtocols={mediaProtocols}
         drivers={drivers}
         categories={categories}
         loading={loading}
@@ -165,6 +144,7 @@ export function ManualModelsPage({
         <CreateModelModal
           categories={categories}
           templates={templates}
+          mediaProtocols={mediaProtocols}
           existingModels={allModels}
           onClose={() => setCreateOpen(false)}
           onCreated={(rawModelId, openDrawer, customNotice) => {
