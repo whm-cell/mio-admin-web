@@ -163,7 +163,7 @@ export function InputFormatsDialog({
       const stale = error instanceof ApiClientError && error.code === 'ROUTE_REVISION_CONFLICT';
       const message = stale
         ? '路由已变更，本批未发布。请刷新模型列表后重试。'
-        : error instanceof ApiClientError && error.code === 'ROUTE_INVALID'
+        : error instanceof ApiClientError && error.code === 'ROUTE_INVALID' && !error.detail
           ? '输入格式无效，本批未发布。请核对后重新预览。'
           : error instanceof ApiClientError
             ? error.message

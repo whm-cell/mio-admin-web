@@ -9,6 +9,7 @@ import {
 } from './componentHarness';
 import type { ReactNode } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { CODE_LABELS } from '../src/api';
 import { ManualModelsPage } from '../src/components/ManualModelsPage';
 import { OneLinkModelsPage } from '../src/components/OneLinkModelsPage';
 import type { FormatPatchItem, InputMediaFormats } from '../src/inputFormatTypes';
@@ -520,16 +521,26 @@ describe('offline format patch', () => {
     expect(ui.requests().map(([url]) => url)).toEqual([formatPath + 'preview']);
   });
 
-  it('keeps the patch editable after a rejected publication', async () => {
-    const ui = await openMenu(ManualModelsPage);
-    ui.paste(JSON.stringify(patch));
-    ui.show();
-    await vi.waitFor(() => expect(textContent(ui.modal())).toContain('可更新'));
-    ui.calls.mockResolvedValueOnce(json({ error: { code: 'ROUTE_INVALID' } }, 400));
-    submit(ui.modal());
-    await vi.waitFor(() => expect(textContent(ui.modal())).toContain('输入格式无效，本批未发布'));
-    fire(button(ui.modal(), '返回编辑'), 'onClick');
-    expect(ui.editor().props.value).toBe(JSON.stringify(patch));
-    expect(ui.calls.mock.calls.filter(([url]) => url === '/api/v1/admin/models')).toHaveLength(1);
-  });
+  const reason = 'allowedInputImageTypes must not be empty';
+  it.each([
+    [undefined, '输入格式无效，本批未发布。请核对后重新预览。'],
+    [` ${reason} `, `${CODE_LABELS.ROUTE_INVALID}：${reason}`],
+  ])(
+    'keeps the patch editable and shows the ROUTE_INVALID feedback (%s)',
+    async (message, expected) => {
+      const ui = await openMenu(ManualModelsPage);
+      ui.paste(JSON.stringify(patch));
+      ui.show();
+      await vi.waitFor(() => expect(textContent(ui.modal())).toContain('可更新'));
+      ui.calls.mockResolvedValueOnce(json({ error: { code: 'ROUTE_INVALID', message } }, 400));
+      submit(ui.modal());
+      await vi.waitFor(() => {
+        const alert = element(ui.modal(), (node) => node.props.role === 'alert');
+        expect(textContent(alert)).toBe(expected);
+      });
+      fire(button(ui.modal(), '返回编辑'), 'onClick');
+      expect(ui.editor().props.value).toBe(JSON.stringify(patch));
+      expect(ui.calls.mock.calls.filter(([url]) => url === '/api/v1/admin/models')).toHaveLength(1);
+    },
+  );
 });

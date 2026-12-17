@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ApiClientError, adminApi } from '../src/api';
+import { ApiClientError, CODE_LABELS, adminApi } from '../src/api';
 import type {
   AdminDynamicSceneView,
   AdminPlatformDefaultItem,
@@ -271,7 +271,7 @@ describe('model catalog and session errors', () => {
       )
       .mockResolvedValueOnce(
         jsonResponse(
-          { error: { code: 'UNMAPPED_SERVER_CODE', message: 'Backend detail message' } },
+          { error: { code: 'UNMAPPED_SERVER_CODE', message: ' Backend detail message ' } },
           422,
         ),
       );
@@ -297,8 +297,49 @@ describe('model catalog and session errors', () => {
       status: 422,
       code: 'UNMAPPED_SERVER_CODE',
       message: 'Backend detail message',
+      detail: undefined,
     });
   });
+
+  it('preserves the ROUTE_INVALID reason for route publication and template creation', async () => {
+    const detail = 'maxImages must not exceed maxInputs';
+    const error = { code: 'ROUTE_INVALID', message: `  ${detail}  ` };
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => jsonResponse({ error }, 400)),
+    );
+    const expected = {
+      status: 400,
+      code: error.code,
+      message: `${CODE_LABELS.ROUTE_INVALID}：${detail}`,
+      detail,
+    };
+    const route = { operation: 'video.generate' };
+    await expect(adminApi.publishRoute(route)).rejects.toMatchObject(expected);
+    await expect(adminApi.publishBatchRoutes([route])).rejects.toMatchObject(expected);
+    await expect(
+      adminApi.createTemplate({ templateKey: 'video', label: '视频', routeTemplate: route }),
+    ).rejects.toMatchObject(expected);
+  });
+
+  it.each([
+    undefined,
+    '',
+    '   ',
+    'Model route specification is invalid',
+    ' Model route specification is invalid ',
+    42,
+  ])(
+    'keeps only the ROUTE_INVALID label for a generic, empty or non-string message (%s)',
+    async (message) => {
+      const error = { code: 'ROUTE_INVALID', message };
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ error }, 400)));
+      await expect(adminApi.publishRoute({})).rejects.toMatchObject({
+        message: CODE_LABELS.ROUTE_INVALID,
+        detail: undefined,
+      });
+    },
+  );
 
   it('falls back to HTTP status error when response body is non-JSON or missing error.code', async () => {
     const fetchMock = vi.fn<typeof fetch>();

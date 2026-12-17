@@ -1,6 +1,8 @@
 import { button, dialog, element, fire } from './componentHarness';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ApiClientError, CODE_LABELS } from '../src/api';
+import { modelSpecRequestError } from '../src/components/ChatRouteForm';
 import type { AdminModelItem, OneLinkModelSpecItem } from '../src/types';
 import {
   timestamp,
@@ -171,6 +173,17 @@ describe('batch OneLink specs', () => {
 });
 
 describe('batch specs recovery', () => {
+  it('uses the structured ROUTE_INVALID detail to choose between the message and the specs hint', () => {
+    const detail = 'contextWindow is required';
+    const message = `${CODE_LABELS.ROUTE_INVALID}：${detail}`;
+    const withDetail = new ApiClientError(400, 'ROUTE_INVALID', message, undefined, detail);
+    const withoutDetail = new ApiClientError(400, 'ROUTE_INVALID', message);
+    expect(modelSpecRequestError(withDetail, '批量发布失败')).toBe(message);
+    expect(modelSpecRequestError(withoutDetail, '批量发布失败')).toBe(
+      '路由校验失败，请核对待发布的规格。',
+    );
+  });
+
   it('blocks a stale preview after a route conflict and republishes only after a fresh confirmation', async () => {
     const original = makeChatModel('spec-target', {}, 3);
     const newer = makeChatModel(original.rawModelId, { contextWindow: 192_000 }, 8);

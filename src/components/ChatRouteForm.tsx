@@ -59,7 +59,9 @@ export function modelSpecRequestError(error: unknown, fallback: string): string 
     if (error.status === 401) return '管理员会话已失效，请重新登录。';
     if (error.status === 403) return '当前页面无法访问此管理接口。';
     if (error.status === 429) return '请求过于频繁，请稍后再试。';
-    if (error.code === 'ROUTE_INVALID') return '路由校验失败，请核对待发布的规格。';
+    if (error.code === 'ROUTE_INVALID') {
+      return error.detail ? error.message : '路由校验失败，请核对待发布的规格。';
+    }
   }
   return fallback;
 }
