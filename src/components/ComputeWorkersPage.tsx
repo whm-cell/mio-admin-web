@@ -375,12 +375,7 @@ async function fetchComputeTabData(
       adminApi.listComputeWorkers({ limit: 64 }, { signal }),
       adminApi.getComputeHistory({}, { signal }),
     ]);
-    return {
-      summary,
-      workers: workersRes.workers,
-      overviewHistory,
-      resolvedInstanceId: params.selectedInstanceId ?? workersRes.workers[0]?.instanceId ?? null,
-    };
+    return { summary, workers: workersRes.workers, overviewHistory };
   }
 
   if (params.activeTab === 'workers') {
@@ -513,6 +508,7 @@ export function ComputeWorkersPage({ onSessionExpired }: ComputeWorkersPageProps
     setSyncError(null);
   }, []);
 
+  const detailInstanceId = activeTab === 'workers' ? selectedInstanceId : null;
   const loadCurrentView = useCallback(
     async (silent = false) => {
       if (silent && inFlightRef.current) return;
@@ -526,8 +522,9 @@ export function ComputeWorkersPage({ onSessionExpired }: ComputeWorkersPageProps
       if (activeTab === 'executions' && selectedExecutionId) setLoadingExecDetail(true);
 
       try {
+        const selection = { selectedInstanceId: detailInstanceId, selectedExecutionId };
         const result = await fetchComputeTabData(
-          { activeTab, selectedInstanceId, execFilters, selectedExecutionId, auditInstanceFilter },
+          { activeTab, ...selection, execFilters, auditInstanceFilter },
           signal,
         );
         if (signal.aborted) return;
@@ -535,11 +532,11 @@ export function ComputeWorkersPage({ onSessionExpired }: ComputeWorkersPageProps
         setWorkers(result.workers);
         if (result.summary !== undefined) setSummary(result.summary);
         if (result.overviewHistory !== undefined) setOverviewHistory(result.overviewHistory);
-        if (
-          result.resolvedInstanceId !== undefined &&
-          result.resolvedInstanceId !== selectedInstanceId
-        ) {
-          setSelectedInstanceId(result.resolvedInstanceId);
+        const { resolvedInstanceId } = result;
+        if (activeTab === 'overview') {
+          setSelectedInstanceId((current) => current ?? result.workers[0]?.instanceId ?? null);
+        } else if (resolvedInstanceId !== undefined && resolvedInstanceId !== detailInstanceId) {
+          setSelectedInstanceId(resolvedInstanceId);
         }
         if (result.selectedWorkerDetail !== undefined)
           setSelectedWorkerDetail(result.selectedWorkerDetail);
@@ -578,10 +575,10 @@ export function ComputeWorkersPage({ onSessionExpired }: ComputeWorkersPageProps
     [
       activeTab,
       auditInstanceFilter,
+      detailInstanceId,
       execFilters,
       handleUnauthorized,
       selectedExecutionId,
-      selectedInstanceId,
     ],
   );
 
