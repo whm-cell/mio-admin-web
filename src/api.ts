@@ -124,7 +124,11 @@ interface RouteImportSummary {
   }[];
 }
 
-async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  decode: (response: Response) => Promise<T> = (response) => response.json(),
+): Promise<T> {
   const headers = new Headers(init.headers);
   if (init.body !== undefined && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
@@ -164,8 +168,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
     throw new ApiClientError(response.status, code, message, claim, detail);
   }
-  return (await response.json()) as T;
+  return decode(response);
 }
+
+export { request as adminRequest };
 
 export const MODEL_SPECS_BATCH_LIMIT = 20;
 

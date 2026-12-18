@@ -149,6 +149,8 @@ describe('AST guardrails (scripts/guard.ts)', () => {
     const dir = createFixture({
       'src/components/Widget.tsx': 'export const Widget = () => null;\n',
       'src/api.ts': "import { Widget } from './components/Widget';\nexport const x = Widget;\n",
+      'src/voiceLibrary.ts':
+        "import { Widget } from './components/Widget';\nexport const voice = Widget;\n",
       'src/types.ts': "import type App from './App';\nexport type A = typeof App;\n",
       'src/App.tsx': 'export default function App() { return null; }\n',
     });
@@ -156,7 +158,8 @@ describe('AST guardrails (scripts/guard.ts)', () => {
     const result = runGuardrails(dir);
     expect(result.ok).toBe(false);
     const revErrors = result.errors.filter((e) => e.startsWith('[REVERSE_DEPENDENCY]'));
-    expect(revErrors).toHaveLength(2);
+    expect(revErrors).toHaveLength(3);
+    expect(revErrors.some((e) => e.includes('src/voiceLibrary.ts'))).toBe(true);
     expect(revErrors.some((e) => e.includes('src/api.ts'))).toBe(true);
     expect(revErrors.some((e) => e.includes('src/types.ts'))).toBe(true);
   });

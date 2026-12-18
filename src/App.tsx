@@ -1,5 +1,6 @@
 import {
   Activity,
+  AudioLines,
   Bell,
   Blocks,
   CloudDownload,
@@ -31,10 +32,11 @@ import { OneLinkModelsPage } from './components/OneLinkModelsPage';
 import { RevisionsPage } from './components/RevisionsPage';
 import { TemplatesPage } from './components/TemplatesPage';
 import { UsersPage } from './components/UsersPage';
+import { VoiceLibraryPage } from './components/VoiceLibraryPage';
 import type { AdminAccount } from './types';
 
 export type ModelNavKey =
-  'models-dynamic' | 'models-onelink' | 'models-manual' | 'models-templates';
+  'models-dynamic' | 'models-onelink' | 'models-manual' | 'models-templates' | 'models-voices';
 
 export type NavKey =
   | ModelNavKey
@@ -64,6 +66,7 @@ const MODEL_NAV_ITEMS: readonly NavEntry[] = [
   { key: 'models-onelink', label: '基础模型', icon: CloudDownload },
   { key: 'models-manual', label: '手动模型', icon: PlusSquare },
   { key: 'models-templates', label: '快捷模板', icon: Blocks },
+  { key: 'models-voices', label: '音色库', icon: AudioLines },
 ];
 
 const NAV_GROUPS: readonly NavGroup[] = [
@@ -296,6 +299,9 @@ export default function App() {
             />
           )}
           {activeNav === 'models-templates' && <TemplatesPage />}
+          {activeNav === 'models-voices' && (
+            <VoiceLibraryPage onSessionExpired={() => setAdmin(null)} />
+          )}
           {activeNav === 'monitoring' && (
             <MonitoringPage onOpenComputeWorkers={() => handleSelectNav('workers')} />
           )}
