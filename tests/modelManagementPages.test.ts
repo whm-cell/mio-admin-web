@@ -40,6 +40,20 @@ const smartUpscaleScene: AdminDynamicSceneView = {
   updatedAt: null,
 };
 
+const videoOnlyModel = makeModel({
+  rawModelId: 'video-only',
+  category: 'video',
+  imageRoute: null,
+  imageRouteMeta: null,
+  videoRouteMeta: {
+    enabled: true,
+    declarationVersion: 1,
+    driver: 'fixture-motion',
+    vendor: 'fixture-provider',
+    updatedAt: timestamp,
+  },
+});
+
 const probeStatus: ProbeStatus = {
   hasSavedKey: true,
   maskedHint: 'sk-***888',
@@ -82,7 +96,7 @@ async function scenePage(scene: AdminDynamicSceneView, initialModels: AdminModel
   const view = () => frame.render(() => DynamicModelsPage({ onOpenRevisions }));
   const card = () => element(view(), (node) => node.type === 'article');
   const control = (label: string) => element(card(), (node) => node.props['aria-label'] === label);
-  const picker = () => dialog(view(), 'scene-image-model-title');
+  const picker = () => dialog(view(), `scene-${scene.domain}-model-title`);
   const option = (id: string) =>
     element(picker(), (node) => node.type === 'button' && textContent(node).includes(id));
   const choose = async (id: string) => {
@@ -96,6 +110,76 @@ async function scenePage(scene: AdminDynamicSceneView, initialModels: AdminModel
 }
 
 describe('scene selection', () => {
+  it.each([
+    ['video.smart_upscale_1080p', '视频智能超清 1080P'],
+    ['video.smart_upscale_4k', '视频智能超清 4K'],
+  ])('selects hidden and public video routes and saves the %s chain', async (sceneKey, label) => {
+    const scene: AdminDynamicSceneView = {
+      ...smartUpscaleScene,
+      sceneKey,
+      label,
+      domain: 'video',
+      requiredOperation: 'video.generate',
+      consumerStatus: 'active',
+      description: '按优先级选择视频模型',
+      revision: 3,
+    };
+    const route = videoOnlyModel.videoRouteMeta!;
+    const hidden = makeModel({
+      rawModelId: 'internal-motion',
+      displayLabel: '内部视频',
+      category: null,
+      originSource: 'admin-manual',
+      policy: { ...hiddenManualModel.policy, displayLabel: '内部视频' },
+      videoRouteMeta: { ...route, driver: 'fixture-edit', runtimeAvailable: true },
+    });
+    const items = [
+      onelinkModel,
+      hidden,
+      videoOnlyModel,
+      makeModel({ rawModelId: 'offline', videoRouteMeta: { ...route, enabled: false } }),
+      makeModel({ rawModelId: 'pending', videoRouteMeta: { ...route, runtimeAvailable: false } }),
+    ];
+    const ui = await scenePage(scene, []);
+    ui.fetchMock.mockImplementation(async () => json({ items }));
+    fire(ui.control(`${label} 选择视频模型`), 'onClick');
+    await vi.waitFor(() => expect(ui.option(hidden.rawModelId).props.disabled).toBe(false));
+    const list = textContent(ui.picker());
+    expect(list).toContain('手动 · 隐藏 · fixture-edit');
+    expect(list).toContain(videoOnlyModel.rawModelId);
+    expect(list).not.toMatch(/图片模型|Seedream|offline|pending|volcengine-ark-images/);
+    fire(ui.control('搜索视频模型'), 'onChange', { target: { value: 'FIXTURE-EDIT' } });
+    expect(textContent(ui.picker())).not.toContain(videoOnlyModel.rawModelId);
+    await ui.choose(hidden.rawModelId);
+    expect(textContent(ui.control(`${label} 更换模型`))).toContain('fixture-edit');
+    fire(ui.control(`启用 ${label}`), 'onChange', { target: { checked: true } });
+    fire(button(ui.card(), '+ 添加降级模型'), 'onClick');
+    await vi.waitFor(() => expect(ui.option(videoOnlyModel.rawModelId).props.disabled).toBe(false));
+    expect(textContent(ui.picker())).not.toMatch(/internal-motion|Seedream|offline|pending/);
+    await ui.choose(videoOnlyModel.rawModelId);
+    expect(textContent(ui.card())).not.toContain('未配置图片路由');
+
+    const selection = {
+      enabled: true,
+      primaryModelId: hidden.rawModelId,
+      fallbackModelIds: [videoOnlyModel.rawModelId],
+    };
+    ui.fetchMock
+      .mockResolvedValueOnce(json({ error: { code: 'SCENE_MODEL_CAPABILITY_MISMATCH' } }, 409))
+      .mockResolvedValueOnce(json({ item: { ...scene, ...selection, revision: 4 } }));
+    fire(button(ui.card(), '保存场景配置'), 'onClick');
+    await vi.waitFor(() =>
+      expect(textContent(ui.card())).toContain('模型路由不支持该场景所需能力'),
+    );
+    fire(button(ui.card(), '保存场景配置'), 'onClick');
+    const [url, init] = ui.fetchMock.mock.calls.at(-1)!;
+    expect(url).toBe(`/api/v1/admin/dynamic-models/${sceneKey}`);
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual({ expectedRevision: 3, ...selection });
+    await vi.waitFor(() => expect(textContent(ui.card())).toContain('已保存'));
+    expect(textContent(ui.card())).not.toContain('保存场景配置');
+  });
+
   it('refreshes every picker from enabled image routes, searches locally and saves the ordered chain', async () => {
     const pending = makeModel({
       rawModelId: 'async-draw',
@@ -113,7 +197,7 @@ describe('scene selection', () => {
       imageRouteMeta: { ...onelinkModel.imageRouteMeta!, enabled: false },
     });
     const unrouted = makeModel({ rawModelId: 'no-route', imageRouteMeta: null, imageRoute: null });
-    const items = [onelinkModel, hiddenManualModel, pending, disabled, unrouted];
+    const items = [onelinkModel, hiddenManualModel, pending, disabled, unrouted, videoOnlyModel];
     const ui = await scenePage(smartUpscaleScene, [makeModel({ rawModelId: 'old-model' })]);
     ui.fetchMock.mockImplementation(async () => json({ items }));
     expect(textContent(ui.card())).toContain('未绑定主模型');
@@ -131,7 +215,7 @@ describe('scene selection', () => {
     expect(list).toContain('内部超清专用 (internal-upscale-pro)');
     expect(list).toContain('手动 · 隐藏 · volcengine-ark-images');
     expect(list).toContain('OneLink · 公开 · fixture-async');
-    expect(list).not.toMatch(/old-model|disabled-route|no-route/);
+    expect(list).not.toMatch(/old-model|disabled-route|no-route|video-only/);
     expect(ui.option(onelinkModel.rawModelId).props.disabled).toBe(false);
 
     const search = (value: string) => {

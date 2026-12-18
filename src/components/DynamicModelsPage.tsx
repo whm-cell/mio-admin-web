@@ -10,11 +10,12 @@ import type {
 import { catalogErrorMessage } from './CreateModelModal';
 import { PlatformDefaultsCard } from './PlatformDefaultsCard';
 import {
-  SceneImageModelPicker,
+  SceneModelPicker,
+  sceneModelKind,
   SceneModelLabel,
   sceneCatalog,
   sceneErrorMessage,
-  useSceneImageModelPicker,
+  useSceneModelPicker,
 } from './SceneImageModelPicker';
 import type { SceneCatalog } from './SceneImageModelPicker';
 
@@ -55,7 +56,7 @@ function HelpTip({ text }: { text: string }) {
 }
 
 interface SceneModelFieldsProps {
-  scene: Pick<AdminDynamicSceneView, 'sceneKey' | 'label' | 'modelStates'>;
+  scene: Pick<AdminDynamicSceneView, 'sceneKey' | 'label' | 'modelStates' | 'domain'>;
   draft: SceneDraft;
   models: SceneCatalog | null;
   onLoaded: (models: SceneCatalog) => void;
@@ -71,14 +72,16 @@ function SceneModelFields({
   disabled,
   onChange,
 }: SceneModelFieldsProps) {
-  const { picker, open, close } = useSceneImageModelPicker(onLoaded);
+  const domain = scene.domain === 'video' ? 'video' : 'image';
+  const { picker, open, close } = useSceneModelPicker(domain, onLoaded);
   const { primaryModelId, fallbackModelIds } = draft;
-  const primaryAction = primaryModelId ? '更换模型' : '选择图片模型';
+  const primaryAction = primaryModelId ? '更换模型' : `选择${sceneModelKind[domain]}模型`;
   const triggerDisabled = disabled || picker !== null;
 
   function modelLabel(id: string) {
     return (
       <SceneModelLabel
+        domain={domain}
         id={id}
         model={models?.get(id)}
         saved={scene.modelStates.find((state) => state.rawModelId === id)}
@@ -219,7 +222,8 @@ function SceneModelFields({
       </div>
 
       {picker && (
-        <SceneImageModelPicker
+        <SceneModelPicker
+          domain={domain}
           models={models}
           excludedIds={
             picker.target === 'fallback' && primaryModelId
@@ -488,7 +492,7 @@ export function DynamicModelsPage({ onOpenRevisions }: DynamicModelsPageProps) {
               垂直业务场景{' '}
               <span className="text-slate-400 font-normal tabular-nums">({scenes.length})</span>
             </h2>
-            <HelpTip text="可选择已启用图片路由的公开或隐藏模型。场景未启用或没有可用模型时不会回退到平台默认模型。" />
+            <HelpTip text="可选择已启用对应图片或视频路由的公开或隐藏模型。场景未启用或没有可用模型时不会回退到平台默认模型。" />
           </div>
           <button
             type="button"
