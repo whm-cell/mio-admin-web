@@ -61,12 +61,20 @@ describe('one-click autofill', () => {
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(true);
     expect(renderToStaticMarkup(ui.view())).toContain('正在回填');
-    await vi.waitFor(() => {
-      expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(512_000);
-      expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('64000');
-    });
+    await vi.waitFor(() =>
+      expect(textContent(ui.view())).toContain('预写入预览 · 共 4 项变更（尚未写入草稿）'),
+    );
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(200_000);
+    expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('32000');
+    const table = element(ui.view(), (node) => node.type === 'table');
+    expect(textContent(table)).toContain('输入能力仅文本输入视觉图片输入OneLink');
+    expect(textContent(table)).not.toContain('思考模式');
+    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(512_000);
+    expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('64000');
     const html = renderToStaticMarkup(ui.view());
-    expect(html).toContain('已回填');
+    expect(html).toContain('已写入 4 项变更，请核对后发布');
+    expect(html).not.toContain('预写入预览');
     expect(html).not.toContain('onelink');
     const { vendor, driver, submitPath } = declaration('chat');
     expect(ui.requests()).toEqual([
@@ -125,10 +133,10 @@ describe('one-click autofill', () => {
       );
     fire(vision(), 'onChange', { target: { checked: true } });
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
-    await vi.waitFor(() => expect(textContent(ui.view())).toContain('已回填 输入图片 PNG'));
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('预写入预览 · 共 1 项变更'));
     const status = element(
       ui.view(),
-      (node) => node.props.role === 'status' && textContent(node).includes('已回填'),
+      (node) => node.props.role === 'status' && textContent(node).includes('OneLink 未确认'),
     );
     expect(textContent(status)).toContain(
       'OneLink 未确认该能力，以下官方配置仅供参考，请核实中转站支持后再发布',
@@ -136,10 +144,13 @@ describe('one-click autofill', () => {
     expect(status.props.title).toBe(textContent(status));
     expect(textContent(status)).not.toContain('ONELINK_UNCONFIRMED');
     expect(vision().props.checked).toBe(true);
+    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(true);
+    expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(false);
     fire(vision(), 'onChange', { target: { checked: false } });
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     await vi.waitFor(() => expect(textContent(ui.view())).toContain('未回填'));
-    expect(textContent(ui.view())).not.toContain('已回填');
+    expect(textContent(ui.view())).not.toMatch(/已写入|预写入预览/);
     expect(vision().props.checked).toBe(false);
     const { vendor, driver, submitPath } = declaration('chat');
     expect(ui.requests().map(({ body }) => body)).toEqual(
@@ -172,20 +183,20 @@ describe('one-click autofill', () => {
       { target: { value: declaration('chat').driver } },
     );
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
-    await vi.waitFor(() =>
-      expect(numberInput(ui.view(), '最大输出 Token').props).toMatchObject({
-        value: '64000',
-        max: 32_000,
-        'aria-invalid': true,
-      }),
-    );
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('预写入预览'));
     const status = element(
       ui.view(),
-      (node) => node.props.role === 'status' && textContent(node).includes('已回填'),
+      (node) => node.props.role === 'status' && textContent(node).includes('线路额度不同'),
     );
     expect(textContent(status)).toContain('线路额度不同');
     expect(textContent(status)).toContain('64,000–80,000');
     expect(status.props.title).toBe(textContent(status));
+    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    expect(numberInput(ui.view(), '最大输出 Token').props).toMatchObject({
+      value: '64000',
+      max: 32_000,
+      'aria-invalid': true,
+    });
     expect(textContent(ui.view())).toContain('最大输出 Token 不能超过上下文窗口（32000）');
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
     expect(snapshots(ui.view())).toEqual([]);
@@ -247,6 +258,7 @@ describe('one-click autofill', () => {
     expect(html).toContain('OneLink 查询失败');
     expect(html).toContain('官方文档不可达');
     expect(html).not.toContain('UPSTREAM_TIMEOUT');
+    expect(html).not.toContain('预写入预览');
     expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('24000');
 
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
@@ -255,6 +267,14 @@ describe('one-click autofill', () => {
     );
     expect(textContent(ui.view())).not.toContain('官方文档不可达');
     expect(textContent(ui.view())).not.toContain('官方文档不可用');
+    const preview = element(ui.view(), (node) => node.type === 'table');
+    expect(textContent(preview)).toBe(
+      '字段当前草稿预写入来源输入能力视觉图片输入 · 单次最大图片数 4仅文本输入（清除图片预算）OneLink',
+    );
+    expect(element(preview, (node) => node.type === 'td').props.title).toBe(
+      '视觉图片输入 · 单次最大图片数 4',
+    );
+    fire(button(ui.view(), '确认写入草稿'), 'onClick');
     fire(button(ui.view(), 'JSON'), 'onClick');
     // Vision off also drops the image budget the route contract ties to image input.
     const stored = JSON.parse(String(jsonField(ui.view()).props.value)) as {
@@ -290,6 +310,7 @@ describe('one-click autofill', () => {
     finish(first);
     await vi.waitFor(() => expect(first.bodyUsed).toBe(true));
     expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(196_000);
+    expect(textContent(ui.view())).not.toContain('预写入预览');
 
     pending = new Promise<Response>((resolve) => {
       finish = resolve;

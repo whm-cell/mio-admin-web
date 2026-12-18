@@ -20,6 +20,7 @@ export interface ModelAutofillFields {
   reasoningSupported?: true;
   inputFormats?: InputMediaFormats;
   maxReferenceImages?: number;
+  resolutions?: string[];
 }
 
 export interface ModelAutofillItem extends InputFormatTarget {
@@ -27,6 +28,7 @@ export interface ModelAutofillItem extends InputFormatTarget {
   fields: ModelAutofillFields;
   contextRange?: [number, number];
   maxOutputRange?: [number, number];
+  commonResolutions?: string[];
   onelink:
     | { status: 'ok' }
     | { status: 'not_found' }
@@ -39,6 +41,7 @@ export interface ModelAutofillItem extends InputFormatTarget {
   ignoredFormats?: string[];
   warnings: (
     | OneLinkSpecWarning
+    | 'CHANNEL_RESOLUTIONS_DIVERGED'
     | 'VISION_DISABLED_BY_ONELINK'
     | 'ONELINK_UNCONFIRMED'
     | 'ONELINK_REJECTS_IMAGE'

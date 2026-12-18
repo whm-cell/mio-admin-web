@@ -3,7 +3,8 @@ import { adminApi } from '../api';
 import type { ModelAutofillDraft, ModelAutofillItem } from '../modelAutofillTypes';
 import { modelSpecRequestError } from './ChatRouteForm';
 import { inputCapabilities, mediaKinds } from './inputMediaFormats';
-import { applyModelAutofill, autofillFeedback } from './modelAutofill';
+import { buildAutofillPreview } from './modelAutofill';
+import type { AutofillDiffRow } from './modelAutofill';
 import type { RouteDraft } from './routeFormHelpers';
 
 interface Props {
@@ -14,8 +15,9 @@ interface Props {
 
 interface Feedback {
   route: RouteDraft;
-  message: string;
-  failed: boolean;
+  message?: string;
+  failed?: boolean;
+  preview?: ReturnType<typeof buildAutofillPreview>;
 }
 
 export function ModelAutofillAction({ rawModelId, routeDraft, onApply }: Props) {
@@ -84,31 +86,128 @@ export function ModelAutofillAction({ rawModelId, routeDraft, onApply }: Props) 
       }
     }
     if (controller.signal.aborted) return;
-    const { next, applied } = applyModelAutofill(routeDraft, item);
-    if (next !== routeDraft) onApply(routeDraft, next);
-    setFeedback({ route: next, ...autofillFeedback(item, applied) });
+    const preview = buildAutofillPreview(routeDraft, item);
+    setFeedback(
+      preview.rows.length
+        ? { route: routeDraft, preview }
+        : { route: routeDraft, message: preview.message, failed: item.status === 'failed' },
+    );
   }
 
   const current = feedback?.route === routeDraft ? feedback : null;
+  const preview = current?.preview;
   const message = loading ? '正在回填 OneLink 与官方文档…' : current?.message;
   return (
-    <div className="flex min-w-0 items-center gap-2">
+    <>
       <button
         type="button"
-        disabled={loading}
+        disabled={loading || !!preview}
         onClick={() => void pull()}
         title="OneLink 优先，缺失字段再按当前草稿的路由解析官方文档"
         className="shrink-0 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 enabled:cursor-pointer disabled:opacity-60"
       >
         一键回填官方配置
       </button>
-      <span
-        role="status"
-        title={message}
-        className={`min-w-0 truncate leading-5 ${current?.failed ? 'text-rose-700' : 'text-slate-600'}`}
-      >
-        {message}
-      </span>
+      {message && (
+        <span
+          role="status"
+          title={message}
+          className={`order-last min-w-0 basis-full text-xs leading-5 break-words ${current?.failed ? 'text-rose-700' : 'text-slate-600'}`}
+        >
+          {message}
+        </span>
+      )}
+      {preview && (
+        <ModelAutofillPreview
+          rows={preview.rows}
+          message={preview.message}
+          onCancel={() => setFeedback(null)}
+          onConfirm={() => {
+            onApply(routeDraft, preview.next);
+            setFeedback({
+              route: preview.next,
+              message: `已写入 ${preview.rows.length} 项变更，请核对后发布`,
+            });
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+function ModelAutofillPreview({
+  rows,
+  message,
+  onCancel,
+  onConfirm,
+}: {
+  rows: AutofillDiffRow[];
+  message: string;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="order-last min-w-0 basis-full rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 tabular-nums">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+        <span role="status" className="font-medium text-slate-900">
+          预写入预览 · 共 {rows.length} 项变更（尚未写入草稿）
+        </span>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={onCancel}
+            className="cursor-pointer rounded-md border border-slate-300 bg-white px-2.5 py-1 hover:bg-slate-100"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={onConfirm}
+            className="cursor-pointer rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-700"
+          >
+            确认写入草稿
+          </button>
+        </div>
+      </div>
+      {message && (
+        <p role="status" title={message} className="px-3 pb-2 leading-5 break-words text-slate-600">
+          {message}
+        </p>
+      )}
+      <table aria-label="预写入变更" className="w-full table-fixed text-left">
+        <thead className="border-y border-slate-200 text-slate-500">
+          <tr>
+            <th scope="col" className="w-1/5 px-3 py-1.5 font-medium">
+              字段
+            </th>
+            <th scope="col" className="px-2 py-1.5 font-medium">
+              当前草稿
+            </th>
+            <th scope="col" className="px-2 py-1.5 font-medium">
+              预写入
+            </th>
+            <th scope="col" className="w-20 px-2 py-1.5 font-medium">
+              来源
+            </th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-200">
+          {rows.map(({ label, before, after, source }) => (
+            <tr key={label}>
+              <th scope="row" className="truncate px-3 py-1.5 font-medium" title={label}>
+                {label}
+              </th>
+              <td className="truncate px-2 py-1.5" title={before}>
+                {before}
+              </td>
+              <td className="truncate px-2 py-1.5 font-medium text-slate-900" title={after}>
+                {after}
+              </td>
+              <td className="px-2 py-1.5 text-slate-600">{source}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

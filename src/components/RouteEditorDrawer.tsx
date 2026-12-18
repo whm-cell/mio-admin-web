@@ -280,8 +280,8 @@ function RouteDraftFields({
   const { mode: editorMode, text: jsonText } = editor;
   return (
     <>
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+      <div className="@container flex flex-wrap items-center justify-end gap-2">
+        <div className="flex basis-full flex-wrap items-center gap-2 @xl:flex-1">
           <h3 className="text-sm font-semibold text-slate-900">2. 协议路由与参数规格</h3>
           <select
             aria-label="切换路由操作"
@@ -298,39 +298,37 @@ function RouteDraftFields({
           </select>
         </div>
 
-        <div className="flex min-w-0 items-center gap-2">
-          {!!model.rawModelId && editorMode === 'visual' && (
-            <ModelAutofillAction
-              key={model.rawModelId + '\0' + activeOperation}
-              rawModelId={model.rawModelId}
-              routeDraft={routeDraft}
-              onApply={applyFetchedDraft}
-            />
-          )}
-          <div className="inline-flex shrink-0 rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
-            <button
-              type="button"
-              onClick={switchToVisual}
-              aria-pressed={editorMode === 'visual'}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                editorMode === 'visual' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
-              }`}
-            >
-              <Sliders className="h-3.5 w-3.5" /> 表单
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                if (editorMode !== 'json') replaceEditor({ ...editor, mode: 'json' });
-              }}
-              aria-pressed={editorMode === 'json'}
-              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
-                editorMode === 'json' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
-              }`}
-            >
-              <Code2 className="h-3.5 w-3.5" /> JSON
-            </button>
-          </div>
+        {!!model.rawModelId && editorMode === 'visual' && (
+          <ModelAutofillAction
+            key={model.rawModelId + '\0' + activeOperation}
+            rawModelId={model.rawModelId}
+            routeDraft={routeDraft}
+            onApply={applyFetchedDraft}
+          />
+        )}
+        <div className="inline-flex shrink-0 rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
+          <button
+            type="button"
+            onClick={switchToVisual}
+            aria-pressed={editorMode === 'visual'}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+              editorMode === 'visual' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+            }`}
+          >
+            <Sliders className="h-3.5 w-3.5" /> 表单
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (editorMode !== 'json') replaceEditor({ ...editor, mode: 'json' });
+            }}
+            aria-pressed={editorMode === 'json'}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md font-medium cursor-pointer ${
+              editorMode === 'json' ? 'bg-white text-slate-900 shadow-2xs' : 'text-slate-500'
+            }`}
+          >
+            <Code2 className="h-3.5 w-3.5" /> JSON
+          </button>
         </div>
       </div>
       {state.supportsPreview && (

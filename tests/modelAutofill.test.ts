@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { SPEC_WARNING_LABELS } from '../src/components/ChatRouteForm';
-import { applyModelAutofill, autofillFeedback } from '../src/components/modelAutofill';
+import { applyModelAutofill, buildAutofillPreview } from '../src/components/modelAutofill';
 import { validateChatOutputBudget } from '../src/components/routeFormHelpers';
 import type { ModelAutofillItem } from '../src/modelAutofillTypes';
 import { declaration, rawModelId } from './routeEditorFixtures';
@@ -65,11 +65,18 @@ describe('applyModelAutofill', () => {
       maxOutputTokens: 64_000,
       inputFormats: { image: ['image/png'] },
     });
-    expect(autofillFeedback(suggestion, applied).message).not.toMatch(/思考模式|视觉图片输入/);
+    const preview = buildAutofillPreview(draft, suggestion);
+    expect(preview.next).toEqual(next);
+    expect(preview.rows.map(({ key }) => key)).toEqual([
+      'contextWindow',
+      'maxOutputTokens',
+      'inputFormats',
+    ]);
+    expect(preview.message).toBe('');
     const repeated = applyModelAutofill(next, suggestion);
     expect(repeated.next).toBe(next);
     expect(repeated.applied).toEqual({});
-    expect(autofillFeedback(suggestion, repeated.applied).failed).toBe(true);
+    expect(buildAutofillPreview(next, suggestion).rows).toEqual([]);
   });
 
   it('leaves an excessive output limit visible to the existing form validator', () => {
@@ -94,7 +101,20 @@ describe('applyModelAutofill', () => {
         requestImageMaxBytes: 1024,
       },
     };
-    const { next } = applyModelAutofill(draft, item({ fields: { inputModalities: ['text'] } }));
+    const { next, rows } = buildAutofillPreview(
+      draft,
+      item({ fields: { inputModalities: ['text'] } }),
+    );
+    expect(rows).toEqual([
+      {
+        key: 'inputModalities',
+        label: '输入能力',
+        before:
+          '视觉图片输入 · 图片格式 JPG · 单次最大图片数 2 · 单次图片总字节 4,096 · 像素总预算 2,048 · 单图最大字节 1,024',
+        after: '仅文本输入（清除图片格式与预算）',
+        source: 'OneLink',
+      },
+    ]);
     expect(next.capabilityMetadata).toEqual({
       contextWindow: 32_000,
       maxOutputTokens: 8_000,
@@ -102,14 +122,52 @@ describe('applyModelAutofill', () => {
     });
   });
 
+  it('previews stale image settings removed from an already text-only chat', () => {
+    const draft = {
+      ...chatDraft,
+      capabilityMetadata: { ...chatDraft.capabilityMetadata, inputModalities: ['text'] },
+    };
+    const suggestion = item({ fields: { inputModalities: ['text'] } });
+    const { next, rows } = buildAutofillPreview(draft, suggestion);
+    expect(rows).toEqual([
+      {
+        key: 'inputModalities',
+        label: '输入能力',
+        before: '仅文本输入 · 图片格式 JPG · 单次最大图片数 2',
+        after: '仅文本输入（清除图片格式与预算）',
+        source: 'OneLink',
+      },
+    ]);
+    expect(next.capabilityMetadata).not.toHaveProperty('maxRequestImages');
+    expect(next.capabilityMetadata).not.toHaveProperty('allowedInputImageTypes');
+    expect(buildAutofillPreview(next, suggestion).rows).toEqual([]);
+  });
+
+  it('does not claim to clear image settings that were never set', () => {
+    const draft = {
+      ...declaration('chat'),
+      capabilityMetadata: { inputModalities: ['text', 'image'] },
+    };
+    const { rows } = buildAutofillPreview(draft, item({ fields: { inputModalities: ['text'] } }));
+    expect(rows).toEqual([
+      {
+        key: 'inputModalities',
+        label: '输入能力',
+        before: '视觉图片输入',
+        after: '仅文本输入',
+        source: 'OneLink',
+      },
+    ]);
+  });
+
   it('does not enable vision on the strength of a document alone', () => {
     const draft = { ...declaration('chat'), capabilityMetadata: { inputModalities: ['text'] } };
     const suggestion = item({
       fields: { inputFormats: { image: ['image/png'], video: [], audio: [] } },
     });
-    const { next, applied } = applyModelAutofill(draft, suggestion);
+    const { next, rows } = buildAutofillPreview(draft, suggestion);
     expect(next).toBe(draft);
-    expect(autofillFeedback(suggestion, applied).failed).toBe(true);
+    expect(rows).toEqual([]);
   });
 
   it('keeps an explicit chat vision decision when only the window lookup failed', () => {
@@ -121,12 +179,15 @@ describe('applyModelAutofill', () => {
         inputFormats: { image: ['image/png'], video: [], audio: [] },
       },
     });
-    const { next, applied } = applyModelAutofill(draft, suggestion);
+    const { next, rows, message } = buildAutofillPreview(draft, suggestion);
     expect(next.capabilityMetadata).toEqual({
       inputModalities: ['text', 'image'],
       allowedInputImageTypes: ['image/png'],
     });
-    const { message } = autofillFeedback(suggestion, applied);
+    expect(rows).toMatchObject([
+      { key: 'inputModalities', before: '仅文本输入', after: '视觉图片输入', source: 'OneLink' },
+      { key: 'inputFormats', before: '未设置', after: 'PNG', source: '官方文档' },
+    ]);
     expect(message).toContain('OneLink 查询失败');
     expect(message).not.toContain(unconfirmedNotice);
   });
@@ -140,7 +201,7 @@ describe('applyModelAutofill', () => {
       allowedInputImageTypes: inputFormats.image,
     });
     expect(applied).toEqual({ inputFormats: { image: inputFormats.image } });
-    expect(autofillFeedback(chatItem, applied).message).toContain(unconfirmedNotice);
+    expect(buildAutofillPreview(chatDraft, chatItem).message).toContain(unconfirmedNotice);
 
     const imageDraft = {
       ...declaration('image.generate'),
@@ -156,13 +217,17 @@ describe('applyModelAutofill', () => {
       onelink: { status: 'not_found' },
       warnings: ['ONELINK_UNCONFIRMED'],
     });
-    const result = applyModelAutofill(imageDraft, imageItem);
+    const result = buildAutofillPreview(imageDraft, imageItem);
     expect(result.next.paramSpec).toEqual({
       allowGenerateReferences: true,
       maxReferenceImages: 16,
       allowedInputImageTypes: inputFormats.image,
     });
-    expect(autofillFeedback(imageItem, result.applied).message).toContain(unconfirmedNotice);
+    expect(result.message).toContain(unconfirmedNotice);
+    expect(result.rows).toMatchObject([
+      { key: 'maxReferenceImages', before: '1', after: '16', source: '官方文档' },
+      { key: 'inputFormats', before: 'JPG', after: 'PNG', source: '官方文档' },
+    ]);
     const inactive = declaration('image.generate');
     expect(applyModelAutofill(inactive, imageItem).next).toBe(inactive);
   });
@@ -190,9 +255,9 @@ describe('applyModelAutofill', () => {
       allowedInputImageTypes: ['image/webp'],
     });
     const withoutRefs = declaration('image.generate');
-    const skipped = applyModelAutofill(withoutRefs, suggestion);
+    const skipped = buildAutofillPreview(withoutRefs, suggestion);
     expect(skipped.next).toBe(withoutRefs);
-    expect(autofillFeedback(suggestion, skipped.applied).failed).toBe(true);
+    expect(skipped.rows).toEqual([]);
   });
 
   it('only replaces sample formats for audio cloning', () => {
@@ -201,9 +266,89 @@ describe('applyModelAutofill', () => {
       operation: 'audio.clone',
       fields: { inputFormats: { image: [], video: [], audio: ['audio/wav'] } },
     });
-    const { next, applied } = applyModelAutofill(draft, suggestion);
+    const { next, rows } = buildAutofillPreview(draft, suggestion);
     expect(next).toEqual({ ...draft, paramSpec: { allowedSampleTypes: ['audio/wav'] } });
-    expect(autofillFeedback(suggestion, applied).message).toContain('音频样本 WAV');
+    expect(rows).toMatchObject([
+      { label: '音频样本', before: 'MP3 / WAV / M4A', after: 'WAV', source: '官方文档' },
+    ]);
+  });
+});
+
+describe('video resolutions', () => {
+  const operation = 'video.generate';
+  const resolutions = ['480p', '720p', '1080p'];
+  const original = [...resolutions, '4k'];
+  const draft = {
+    ...declaration(operation),
+    paramSpec: { parameters: { resolutions: original, maxInputs: 4 } },
+  };
+
+  it('uses the full union even without official documents and reports the common subset separately', () => {
+    const suggestion = item({
+      operation,
+      fields: { resolutions },
+      warnings: ['CHANNEL_RESOLUTIONS_DIVERGED'],
+      commonResolutions: ['720p', '1080p'],
+      officialDocs: { status: 'unsupported_vendor', reason: 'NO_MAPPING' },
+    });
+    const { next, applied } = applyModelAutofill(draft, suggestion);
+    expect(applied).toEqual({ resolutions });
+    expect(next.paramSpec).toEqual({ parameters: { resolutions, maxInputs: 4 } });
+    expect(next).not.toHaveProperty('paramSpec.parameters.resolutions', original);
+    expect(applied.resolutions).not.toBe(resolutions);
+    expect(draft.paramSpec.parameters.resolutions).toEqual([...resolutions, '4k']);
+    const preview = buildAutofillPreview(draft, suggestion);
+    expect(preview.rows).toEqual([
+      {
+        key: 'resolutions',
+        label: '视频清晰度',
+        before: '480p / 720p / 1080p / 4k',
+        after: '480p / 720p / 1080p',
+        source: 'OneLink',
+      },
+    ]);
+    expect(preview.next).toEqual(next);
+    expect(preview.message).toContain('活跃线路清晰度有差异，公共交集为 720p / 1080p');
+    expect(preview.message).toContain('暂无已映射的官方文档');
+    const repeated = buildAutofillPreview(next, suggestion);
+    expect(repeated.next).toBe(next);
+    expect(repeated.rows).toEqual([]);
+    expect(repeated.message).toContain('与当前草稿一致');
+    expect(repeated.message).toContain('公共交集为 720p / 1080p');
+  });
+
+  it('accepts 4k when declared, displaying an empty intersection and an unset previous list', () => {
+    const suggestion = item({
+      operation,
+      fields: { resolutions: ['720p', '4k'] },
+      warnings: ['CHANNEL_RESOLUTIONS_DIVERGED'],
+      commonResolutions: [],
+    });
+    for (const parameters of [{}, { resolutions: [] }]) {
+      const preview = buildAutofillPreview({ ...draft, paramSpec: { parameters } }, suggestion);
+      expect(preview.rows).toMatchObject([{ before: '未设置', after: '720p / 4k' }]);
+      expect(preview.message).toBe('活跃线路清晰度有差异，无公共交集');
+    }
+  });
+
+  it('does not clear an undeclared list or touch a non-video draft', () => {
+    for (const fields of [{}, { resolutions: [] }])
+      expect(buildAutofillPreview(draft, item({ operation, fields })).next).toBe(draft);
+    const chat = item({ fields: { resolutions } });
+    expect(buildAutofillPreview(chatDraft, chat).next).toBe(chatDraft);
+  });
+
+  it('keeps resolution changes independent of unconfirmed video inputs', () => {
+    const suggestion = item({
+      operation,
+      fields: { resolutions },
+      warnings: ['ONELINK_UNCONFIRMED'],
+      videoReferences: { maxImages: 9, maxVideos: 3, maxAudios: 3 },
+    });
+    const preview = buildAutofillPreview(draft, suggestion);
+    expect(preview.rows.map(({ key }) => key)).toEqual(['resolutions']);
+    expect(preview.next.paramSpec).toEqual({ parameters: { resolutions, maxInputs: 4 } });
+    expect(preview.message).toContain(unconfirmedNotice);
   });
 });
 
@@ -244,8 +389,14 @@ describe('video references', () => {
       });
       expect(applied.videoReferences).toEqual(videoReferences);
       expect(applied.maxInputs).toBe(previous < expected ? expected : undefined);
-      const feedback = autofillFeedback(suggestion, applied);
-      expect(feedback.message).toContain(`${maxImages} 图 / ${maxVideos} 视频 / ${maxAudios} 音频`);
+      const feedback = buildAutofillPreview(start, suggestion);
+      expect(feedback.rows).toContainEqual({
+        key: 'videoReferences',
+        label: '参考上限',
+        before: '2 图 / 1 视频 / 0 音频',
+        after: `${maxImages} 图 / ${maxVideos} 视频 / ${maxAudios} 音频`,
+        source: '官方文档',
+      });
       expect(feedback.message).not.toContain('人工换算');
       expect(applyModelAutofill(next, suggestion).next).toBe(next);
       expect(start.paramSpec.parameters.maxImages).toBe(2);
@@ -269,11 +420,15 @@ describe('video references', () => {
       };
       const videoReferences = { maxImages: 9, maxVideos: 3, maxAudios: 3 };
       const suggestion = item({ operation, fields: { inputFormats }, videoReferences });
-      const { next, applied } = applyModelAutofill(start, suggestion);
+      const { next, rows } = buildAutofillPreview(start, suggestion);
       expect(next.paramSpec).toEqual({
         parameters: { ...videoReferences, maxInputs: 9, allowedInputMedia: inputFormats },
       });
-      expect(autofillFeedback(suggestion, applied).message).toContain('媒体总输入上限 9');
+      expect(rows.find(({ key }) => key === 'maxInputs')).toMatchObject({
+        label: '媒体总输入上限',
+        after: '9',
+        source: '官方文档',
+      });
     },
   );
 
@@ -285,7 +440,14 @@ describe('video references', () => {
       videoReferences,
       warnings: ['ONELINK_REJECTS_VIDEO'],
     });
-    const { next, applied } = applyModelAutofill(draft, suggestion);
+    const { next, rows, message } = buildAutofillPreview(draft, suggestion);
+    expect(rows).toContainEqual({
+      key: 'inputFormats',
+      label: '输入视频',
+      before: 'MOV',
+      after: '已关闭',
+      source: '官方文档',
+    });
     expect(next.paramSpec).toMatchObject({
       parameters: {
         ...videoReferences,
@@ -293,7 +455,7 @@ describe('video references', () => {
         allowedInputMedia: { image: ['image/png'], video: [], audio: ['audio/mpeg', 'audio/wav'] },
       },
     });
-    expect(autofillFeedback(suggestion, applied).message).toContain('OneLink 未声明视频输入');
+    expect(message).toContain('OneLink 未声明视频输入');
   });
 
   it.each([undefined, null, [], 'invalid', new Date(0)])(
@@ -302,12 +464,12 @@ describe('video references', () => {
       const draft = { ...declaration(operation), paramSpec: { parameters } };
       const suggestion = item({
         operation,
-        fields: { inputFormats },
+        fields: { inputFormats, resolutions: ['720p'] },
         videoReferences: { maxImages: 9, maxVideos: 3, maxAudios: 3 },
       });
-      const { next, applied } = applyModelAutofill(draft, suggestion);
+      const { next, rows } = buildAutofillPreview(draft, suggestion);
       expect(next).toBe(draft);
-      expect(autofillFeedback(suggestion, applied).failed).toBe(true);
+      expect(rows).toEqual([]);
     },
   );
 
@@ -359,8 +521,8 @@ describe('video references', () => {
     const { next, applied } = applyModelAutofill(draft, suggestion);
     expect(next).toBe(draft);
     expect(applied).toEqual({});
-    const feedback = autofillFeedback(suggestion, applied);
-    expect(feedback.failed).toBe(true);
+    const feedback = buildAutofillPreview(draft, suggestion);
+    expect(feedback.rows).toEqual([]);
     expect(feedback.message).toContain(unconfirmedNotice);
     expect(feedback.message).toContain('9 图 / 3 视频 / 3 音频');
     expect(feedback.message).not.toMatch(/已回填|人工换算|ONELINK_|UPSTREAM_/);
@@ -373,10 +535,12 @@ describe('video references', () => {
     expect(result.applied).toEqual({
       inputFormats: { image: inputFormats.image, video: inputFormats.video },
     });
-    const formatted = autofillFeedback(withFormats, result.applied);
-    expect(formatted.failed).toBe(false);
+    const formatted = buildAutofillPreview(draft, withFormats);
+    expect(formatted.rows).toMatchObject([
+      { label: '输入图片', after: 'PNG' },
+      { label: '输入视频', after: 'MP4' },
+    ]);
     expect(formatted.message).toContain(unconfirmedNotice);
-    expect(formatted.message).toContain('已回填 输入图片 PNG');
     expect(formatted.message).toContain('9 图 / 3 视频 / 3 音频');
     expect(formatted.message).not.toMatch(/已回填 参考上限|媒体总输入上限|输入音频/);
   });
@@ -392,9 +556,9 @@ describe('video references', () => {
         onelink,
         videoReferences: { maxImages: 10, maxVideos: 5, maxAudios: 5 },
       });
-      const { next, applied } = applyModelAutofill(draft, suggestion);
+      const { next, message } = buildAutofillPreview(draft, suggestion);
       expect(next).toBe(draft);
-      expect(autofillFeedback(suggestion, applied).message).toContain('10 图 / 5 视频 / 5 音频');
+      expect(message).toContain('10 图 / 5 视频 / 5 音频');
     },
   );
 
@@ -417,9 +581,9 @@ describe('video references', () => {
       videoReferences: { maxImages: 9, maxVideos: 3, maxAudios: 3 },
       warnings: ['ONELINK_UNCONFIRMED'],
     });
-    const { next, applied } = applyModelAutofill(start, suggestion);
+    const { next, rows } = buildAutofillPreview(start, suggestion);
     expect(next).toBe(start);
-    expect(autofillFeedback(suggestion, applied).failed).toBe(true);
+    expect(rows).toEqual([]);
   });
 
   it('reports both the unconfirmed capability and the platform cap above 16', () => {
@@ -428,10 +592,9 @@ describe('video references', () => {
       videoReferences: { maxImages: 30, maxVideos: 10, maxAudios: 10 },
       warnings: ['ONELINK_UNCONFIRMED'],
     });
-    const { next, applied } = applyModelAutofill(draft, suggestion);
-    expect(next).toBe(draft);
-    const feedback = autofillFeedback(suggestion, applied);
-    expect(feedback.failed).toBe(true);
+    const feedback = buildAutofillPreview(draft, suggestion);
+    expect(feedback.next).toBe(draft);
+    expect(feedback.rows).toEqual([]);
     expect(feedback.message).toContain(unconfirmedNotice);
     expect(feedback.message).toContain('30 图 / 10 视频 / 10 音频');
     expect(feedback.message).toContain('超出平台单路由上限 16，请人工换算');
@@ -442,11 +605,10 @@ describe('video references', () => {
       operation,
       videoReferences: { maxImages: 30, maxVideos: 10, maxAudios: 10 },
     });
-    const { next, applied } = applyModelAutofill(draft, suggestion);
-    expect(next).toBe(draft);
-    const feedback = autofillFeedback(suggestion, applied);
-    expect(feedback.failed).toBe(true);
-    expect(feedback.message).not.toContain('已回填');
+    const feedback = buildAutofillPreview(draft, suggestion);
+    expect(feedback.next).toBe(draft);
+    expect(feedback.rows).toEqual([]);
+    expect(feedback.message).not.toMatch(/已回填|与当前草稿一致/);
     expect(feedback.message).toContain('30 图 / 10 视频 / 10 音频');
     expect(feedback.message).toContain('超出平台单路由上限 16');
     expect(feedback.message).toContain('人工换算');
@@ -463,23 +625,25 @@ describe('video references', () => {
       parameters: { ...parameters, allowedInputMedia: { ...inputFormats, audio: [] } },
     });
     expect(applied.videoReferences).toBeUndefined();
-    const feedback = autofillFeedback(suggestion, applied);
+    const feedback = buildAutofillPreview(draft, suggestion);
     expect(feedback.message).toContain('人工换算');
-    expect(feedback.message).toContain('输入图片 PNG');
-    expect(feedback.message).not.toContain('输入音频');
+    expect(feedback.rows).toMatchObject([
+      { label: '输入图片', after: 'PNG' },
+      { label: '输入视频', after: 'MP4' },
+    ]);
   });
 });
 
-describe('autofillFeedback', () => {
+describe('buildAutofillPreview', () => {
   it.each([
     ['unsupported_vendor', 'NO_MEDIA_INPUT', '当前没有可回填格式的媒体输入'],
     ['parse_failed', 'REFERENCE_LIMITS_MISSING', '官方文档未给出该型号的参考上限'],
   ] as const)('distinguishes %s from a missing document mapping', (status, reason, label) => {
-    const feedback = autofillFeedback(
+    const feedback = buildAutofillPreview(
+      chatDraft,
       item({ status: 'failed', fields: {}, officialDocs: { status, reason } }),
-      {},
     );
-    expect(feedback.failed).toBe(true);
+    expect(feedback.rows).toEqual([]);
     expect(feedback.message).toContain(label);
     expect(feedback.message).not.toMatch(/暂无已映射|已回填|NO_MEDIA|REFERENCE_LIMITS/);
   });
@@ -496,11 +660,12 @@ describe('autofillFeedback', () => {
       ignoredFormats: ['image/gif'],
       onelink: { status: 'not_found' },
     });
-    const { applied } = applyModelAutofill(chatDraft, suggestion);
-    const feedback = autofillFeedback(suggestion, applied);
-    expect(feedback.failed).toBe(false);
-    expect(feedback.message).toContain('上下文 128,000');
-    expect(feedback.message).toContain('输入图片 PNG/JPG');
+    const feedback = buildAutofillPreview(chatDraft, suggestion);
+    expect(feedback.rows).toMatchObject([
+      { key: 'contextWindow', before: '32,000', after: '128,000', source: 'OneLink' },
+      { key: 'maxOutputTokens', before: '8,000', after: '64,000', source: 'OneLink' },
+      { key: 'inputFormats', before: 'JPG', after: 'PNG / JPG', source: '官方文档' },
+    ]);
     expect(feedback.message).toContain('OneLink 未找到该型号');
     expect(feedback.message).toContain('已忽略 GIF');
     expect(feedback.message).toContain('OneLink 未声明视频输入');
@@ -518,8 +683,8 @@ describe('autofillFeedback', () => {
       contextRange: [32_000, 128_000],
       maxOutputRange: [4_000, 8_000],
     });
-    const { message, failed } = autofillFeedback(suggestion, {});
-    expect(failed).toBe(true);
+    const { message, rows } = buildAutofillPreview(chatDraft, suggestion);
+    expect(rows).toEqual([]);
     for (const label of Object.values(SPEC_WARNING_LABELS)) expect(message).toContain(label);
     expect(message).toContain('上下文区间 32,000–128,000');
     expect(message).toContain('最大输出区间 4,000–8,000');
@@ -532,10 +697,9 @@ describe('autofillFeedback', () => {
       onelink: { status: 'failed', errorCode: 'UPSTREAM_TIMEOUT' },
       officialDocs: { status: 'upstream_unreachable', reason: 'UPSTREAM_UNAVAILABLE' },
     });
-    const { next, applied } = applyModelAutofill(chatDraft, suggestion);
-    expect(next).toBe(chatDraft);
-    const feedback = autofillFeedback(suggestion, applied);
-    expect(feedback.failed).toBe(true);
+    const feedback = buildAutofillPreview(chatDraft, suggestion);
+    expect(feedback.next).toBe(chatDraft);
+    expect(feedback.rows).toEqual([]);
     expect(feedback.message).toContain('没有可预填的字段');
     expect(feedback.message).toContain('OneLink 查询失败');
     expect(feedback.message).toContain('官方文档不可达');

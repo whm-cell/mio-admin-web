@@ -1,4 +1,4 @@
-import { button, element, fire, textContent } from './componentHarness';
+import { allElements, button, element, fire, textContent } from './componentHarness';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelAutofillItem } from '../src/modelAutofillTypes';
@@ -516,8 +516,26 @@ describe('single-route autofill', () => {
     expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(true);
     await vi.waitFor(() => expect(textContent(ui.view())).toContain('已忽略 GIF/AVIF'));
     expect(renderToStaticMarkup(ui.view())).not.toMatch(
-      /image\/(gif|avif|png)|UPSTREAM_FORMATS_FILTERED/,
+      /image\/(gif|avif|png)|UPSTREAM_FORMATS_FILTERED|sha256-fixture|example.org\/docs/,
     );
+    expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(false);
+    expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(true);
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(8_000);
+    expect(textContent(ui.view())).toContain('预写入预览 · 共 3 项变更（尚未写入草稿）');
+    const table = element(ui.view(), (node) => node.type === 'table');
+    expect(
+      allElements(table)
+        .filter((node) => node.type === 'tr')
+        .map(textContent),
+    ).toEqual([
+      '字段当前草稿预写入来源',
+      '上下文窗口8,00032,000OneLink',
+      '最大输出 Token未设置8,000OneLink',
+      '输入图片JPG / WebPPNG官方文档',
+    ]);
+    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    expect(textContent(ui.view())).toContain('已写入 3 项变更，请核对后发布');
+    expect(textContent(ui.view())).not.toContain('预写入预览');
     expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(true);
     expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(false);
     expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(32_000);
@@ -560,6 +578,145 @@ describe('single-route autofill', () => {
     });
   });
 
+  it('previews only the changed resolution list, cancels without writing, then confirms and prepares a draft without 4k', async () => {
+    const operation = 'video.generate';
+    const rawModelId = 'doubao-seedance-2-5-260628';
+    const tpl = template(operation);
+    const resolutions = ['480p', '720p', '1080p'];
+    const parameters = {
+      resolutions: [...resolutions, '4k'],
+      maxInputs: 9,
+      maxImages: 9,
+      maxVideos: 3,
+      maxAudios: 3,
+      allowedInputMedia: { image: ['image/png'], video: ['video/mp4'], audio: ['audio/wav'] },
+    };
+    tpl.routeTemplate.paramSpec = { supportedModes: ['full'], parameters };
+    const ui = drawer({ ...unroutedModel, category: 'video', rawModelId }, [tpl], async () =>
+      respond({
+        ...success,
+        rawModelId,
+        operation,
+        fields: { resolutions, inputFormats: parameters.allowedInputMedia },
+        videoReferences: { maxImages: 30, maxVideos: 10, maxAudios: 10 },
+        commonResolutions: ['720p', '1080p'],
+        warnings: ['CHANNEL_RESOLUTIONS_DIVERGED'],
+        ignoredFormats: undefined,
+      }),
+    );
+    const resolutionField = () =>
+      element(ui.view(), (node) => node.props.placeholder === '如 720p, 1080p');
+    const pull = () => fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    fire(templateButton(ui.view(), tpl), 'onClick');
+    expect(textContent(ui.view())).not.toContain('预写入预览');
+    expect(
+      allElements(ui.view()).some(
+        (node) => node.type === 'span' && node.props.role === 'status' && !textContent(node),
+      ),
+    ).toBe(false);
+    pull();
+    await vi.waitFor(() =>
+      expect(textContent(ui.view())).toContain('预写入预览 · 共 1 项变更（尚未写入草稿）'),
+    );
+    expect(resolutionField().props.value).toBe('480p, 720p, 1080p, 4k');
+    const table = element(ui.view(), (node) => node.type === 'table');
+    expect(
+      allElements(table)
+        .filter((node) => node.type === 'tr')
+        .map(textContent),
+    ).toEqual([
+      '字段当前草稿预写入来源',
+      '视频清晰度480p / 720p / 1080p / 4k480p / 720p / 1080pOneLink',
+    ]);
+    expect(
+      allElements(table)
+        .filter((node) => node.type === 'td')
+        .slice(0, 2)
+        .map((node) => node.props.title),
+    ).toEqual(['480p / 720p / 1080p / 4k', '480p / 720p / 1080p']);
+    const warning = element(
+      ui.view(),
+      (node) =>
+        node.type === 'p' && node.props.role === 'status' && textContent(node).includes('公共交集'),
+    );
+    expect(textContent(warning)).toContain('活跃线路清晰度有差异，公共交集为 720p / 1080p');
+    expect(textContent(warning)).toContain('超出平台单路由上限 16，请人工换算');
+    expect(warning.props.className).toContain('break-words');
+    expect(warning.props.className).not.toContain('truncate');
+    expect(renderToStaticMarkup(ui.view())).not.toMatch(
+      /CHANNEL_RESOLUTIONS_DIVERGED|sha256-fixture|example.org\/docs/,
+    );
+    fire(button(ui.view(), '取消'), 'onClick');
+    expect(textContent(ui.view())).not.toMatch(/预写入预览|确认写入草稿|已写入|公共交集/);
+    expect(resolutionField().props.value).toBe('480p, 720p, 1080p, 4k');
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual({
+      ...tpl.routeTemplate,
+      rawModelId,
+    });
+    fire(button(ui.view(), '表单'), 'onClick');
+    pull();
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('预写入预览'));
+    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    expect(resolutionField().props.value).toBe('480p, 720p, 1080p');
+    expect(textContent(ui.view())).toContain('已写入 1 项变更，请核对后发布');
+    expect(textContent(ui.view())).not.toContain('预写入预览');
+    expect(ui.requests()).toHaveLength(2);
+    pull();
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('未回填'));
+    const status = element(
+      ui.view(),
+      (node) => node.props.role === 'status' && textContent(node).includes('未回填'),
+    );
+    expect(status.props.className).toContain('order-last');
+    expect(status.props.className).toContain('basis-full');
+    expect(status.props.className).not.toContain('truncate');
+    expect(textContent(status)).toContain('与当前草稿一致');
+    expect(textContent(status)).toContain('活跃线路清晰度有差异，公共交集为 720p / 1080p');
+    expect(textContent(status)).toContain('超出平台单路由上限 16，请人工换算');
+    expect(textContent(ui.view())).not.toMatch(/预写入预览|确认写入草稿|已写入/);
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(JSON.parse(snapshots(ui.view()).at(-1)!)).toMatchObject({
+      paramSpec: { parameters: { ...parameters, resolutions } },
+    });
+    expect(ui.requests()).toHaveLength(3);
+    expect(ui.onSaved).not.toHaveBeenCalled();
+  });
+
+  it.each(['edit', 'operation', 'same template', 'JSON'])(
+    'invalidates a pending preview on %s',
+    async (change) => {
+      const tpl = template('chat');
+      tpl.routeTemplate.capabilityMetadata = chatRoute.capabilityMetadata;
+      const ui = drawer({ ...unroutedModel, category: 'chat' }, [tpl], async () =>
+        respond(success),
+      );
+      fire(templateButton(ui.view(), tpl), 'onClick');
+      fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+      await vi.waitFor(() => expect(textContent(ui.view())).toContain('预写入预览'));
+      if (change === 'edit') {
+        fire(numberInput(ui.view(), '上下文窗口（可选）'), 'onChange', {
+          target: { value: '96000' },
+        });
+      } else if (change === 'operation') {
+        selectOperation(ui.view(), 'image.generate');
+        selectOperation(ui.view(), 'chat');
+      } else if (change === 'same template') {
+        fire(templateButton(ui.view(), tpl), 'onClick');
+      } else {
+        fire(button(ui.view(), 'JSON'), 'onClick');
+        expect(textContent(ui.view())).not.toContain('预写入预览');
+        fire(button(ui.view(), '表单'), 'onClick');
+      }
+      expect(textContent(ui.view())).not.toMatch(/预写入预览|确认写入草稿|已写入|已忽略 GIF/);
+      expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(
+        change === 'edit' ? 96_000 : 8_000,
+      );
+      expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(false);
+      expect(ui.requests()).toHaveLength(1);
+    },
+  );
+
   it('passes the enabled media kinds of an unsaved video template and previews synchronized limits and formats', async () => {
     const operation = 'video.generate';
     const tpl = template(operation);
@@ -579,7 +736,7 @@ describe('single-route autofill', () => {
       respond({
         ...success,
         operation,
-        fields: { inputFormats },
+        fields: { inputFormats, resolutions: ['720p', '1080p'] },
         videoReferences,
         warnings: ['ONELINK_REJECTS_VIDEO'],
       }),
@@ -587,10 +744,22 @@ describe('single-route autofill', () => {
     fire(templateButton(ui.view(), tpl), 'onClick');
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     await vi.waitFor(() => expect(textContent(ui.view())).toContain('9 图 / 0 视频 / 3 音频'));
+    const table = element(ui.view(), (node) => node.props['aria-label'] === '预写入变更');
+    expect(
+      allElements(table)
+        .filter((node) => node.type === 'tr')
+        .map(textContent),
+    ).toContain('输入视频MOV已关闭官方文档');
+    fire(button(ui.view(), '确认写入草稿'), 'onClick');
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
     expect(JSON.parse(snapshots(ui.view()).at(-1)!)).toMatchObject({
       paramSpec: {
-        parameters: { ...videoReferences, maxInputs: 9, allowedInputMedia: inputFormats },
+        parameters: {
+          ...videoReferences,
+          maxInputs: 9,
+          allowedInputMedia: inputFormats,
+          resolutions: ['720p', '1080p'],
+        },
       },
     });
     expect(ui.requests()).toEqual([
@@ -639,8 +808,9 @@ describe('single-route autofill', () => {
         ui.view(),
         (node) => node.props.role === 'status' && textContent(node).includes('未回填'),
       );
-      expect(status.props.className).toContain('text-rose-700');
-      expect(textContent(ui.view())).not.toContain('已回填');
+      expect(status.props.className).not.toContain('text-rose-700');
+      expect(textContent(status).includes('与当前草稿一致')).toBe(acceptsReferences);
+      expect(textContent(ui.view())).not.toMatch(/预写入预览|确认写入草稿|已写入/);
       expect(ui.requests()[0].body).toEqual({
         targets: [
           {
@@ -681,6 +851,13 @@ describe('single-route autofill', () => {
       );
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     await vi.waitFor(() => expect(textContent(ui.view())).toContain(message));
+    expect(textContent(ui.view())).not.toMatch(/预写入预览|确认写入草稿/);
+    expect(
+      element(
+        ui.view(),
+        (node) => node.props.role === 'status' && textContent(node).includes(message),
+      ).props.className,
+    ).toContain('text-rose-700');
     fire(button(ui.view(), 'JSON'), 'onClick');
     expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual({
       ...chatRoute,
@@ -711,6 +888,7 @@ describe('single-route autofill', () => {
     const late = respond(success);
     finish(late);
     await vi.waitFor(() => expect(late.bodyUsed).toBe(true));
+    expect(textContent(ui.view())).not.toContain('预写入预览');
     expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(false);
     expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(true);
     expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(false);

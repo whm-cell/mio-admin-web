@@ -3,6 +3,7 @@ import type { ModelAutofillFields, ModelAutofillItem } from '../modelAutofillTyp
 import { formatSpecRange, hasChatImageBudget, SPEC_WARNING_LABELS } from './ChatRouteForm';
 import {
   acceptsImageReferences,
+  chatSupportsVision,
   declaredFormats,
   draftFormats,
   formatName,
@@ -11,20 +12,30 @@ import {
   normalizeInputFormats,
   readChatCapabilities,
   setVisionCapability,
+  VISION_BUDGET_FIELDS,
 } from './inputMediaFormats';
 import type { RouteDraft } from './routeFormHelpers';
 
 type VideoReferences = NonNullable<ModelAutofillItem['videoReferences']>;
 const MAX_VIDEO_INPUTS = 16;
 
-export interface AppliedAutofillSummary extends Omit<ModelAutofillFields, 'inputFormats'> {
+interface AppliedAutofillSummary extends Omit<ModelAutofillFields, 'inputFormats'> {
   inputFormats?: Partial<InputMediaFormats>;
   videoReferences?: VideoReferences;
   maxInputs?: number;
 }
 
+export interface AutofillDiffRow {
+  key: keyof AppliedAutofillSummary;
+  label: string;
+  before: string;
+  after: string;
+  source: 'OneLink' | '官方文档';
+}
+
 const WARNING_LABELS: Record<ModelAutofillItem['warnings'][number], string> = {
   ...SPEC_WARNING_LABELS,
+  CHANNEL_RESOLUTIONS_DIVERGED: '活跃线路清晰度有差异',
   ONELINK_UNCONFIRMED: 'OneLink 未确认该能力，以下官方配置仅供参考，请核实中转站支持后再发布',
   VISION_DISABLED_BY_ONELINK: 'OneLink 判定该型号不支持图片输入',
   ONELINK_REJECTS_IMAGE: 'OneLink 未声明图片输入，已跳过图片格式',
@@ -111,6 +122,11 @@ export function applyModelAutofill(route: RouteDraft, item: ModelAutofillItem) {
     if (route.operation === 'video.generate') {
       const { parameters } = spec;
       if (!isPlainObject(parameters)) return { next, applied };
+      const updated = { ...parameters };
+      if (fields.resolutions?.length && !sameValues(parameters.resolutions, fields.resolutions)) {
+        applied.resolutions = [...fields.resolutions];
+        updated.resolutions = applied.resolutions;
+      }
       if (videoReferences) {
         const { maxImages, maxVideos, maxAudios } = videoReferences;
         // JSON edits can bypass the form's 0..16 integer constraint.
@@ -127,22 +143,24 @@ export function applyModelAutofill(route: RouteDraft, item: ModelAutofillItem) {
         )
           applied.videoReferences = videoReferences;
         if (parameters.maxInputs !== maxInputs) applied.maxInputs = maxInputs;
-        next = {
-          ...route,
-          paramSpec: { ...spec, parameters: { ...parameters, ...videoReferences, maxInputs } },
-        };
+        Object.assign(updated, { maxImages, maxVideos, maxAudios, maxInputs });
       }
+      next = { ...route, paramSpec: { ...spec, parameters: updated } };
     }
   }
 
+  // A skipped suggestion should not be reported as matching the draft.
+  let applicable = !!videoReferences || Object.keys(fields).some((key) => key !== 'inputFormats');
   // Only confirmed new limits may enable or disable kinds. Other suggestions update active MIME lists alone.
   if (fields.inputFormats || videoReferences) {
     const current = declaredFormats(next, route.operation);
     const formats = draftFormats(next);
     for (const kind of mediaKinds) {
       const suggestion = fields.inputFormats?.[kind];
-      if (formats[kind].length && suggestion?.length) formats[kind] = suggestion;
-      else if (!videoReferences) formats[kind] = current[kind];
+      if (formats[kind].length && suggestion?.length) {
+        formats[kind] = suggestion;
+        applicable = true;
+      } else if (!videoReferences) formats[kind] = current[kind];
       if (!sameValues(current[kind], formats[kind])) {
         applied.inputFormats ??= {};
         applied.inputFormats[kind] = formats[kind];
@@ -151,36 +169,132 @@ export function applyModelAutofill(route: RouteDraft, item: ModelAutofillItem) {
     if (applied.inputFormats || applied.videoReferences)
       next = normalizeInputFormats(next, formats);
   }
-  return { next: Object.keys(applied).length ? next : route, applied };
+  return { next: Object.keys(applied).length ? next : route, applied, applicable };
 }
 
-function referenceSummary({ maxImages, maxVideos, maxAudios }: VideoReferences) {
-  return `${maxImages} 图 / ${maxVideos} 视频 / ${maxAudios} 音频`;
+const SOURCES: Record<AutofillDiffRow['key'], AutofillDiffRow['source']> = {
+  contextWindow: 'OneLink',
+  maxOutputTokens: 'OneLink',
+  inputModalities: 'OneLink',
+  reasoningSupported: 'OneLink',
+  resolutions: 'OneLink',
+  inputFormats: '官方文档',
+  maxReferenceImages: '官方文档',
+  videoReferences: '官方文档',
+  maxInputs: '官方文档',
+};
+
+function referenceSummary({ maxImages, maxVideos, maxAudios }: Partial<VideoReferences>) {
+  if (maxImages == null && maxVideos == null && maxAudios == null) return '未设置';
+  return `${maxImages ?? '—'} 图 / ${maxVideos ?? '—'} 视频 / ${maxAudios ?? '—'} 音频`;
 }
 
-function specParts(operation: RouteDraft['operation'], applied: AppliedAutofillSummary) {
-  const parts: string[] = [];
-  if (applied.contextWindow !== undefined)
-    parts.push('上下文 ' + applied.contextWindow.toLocaleString('zh-CN'));
-  if (applied.maxOutputTokens !== undefined)
-    parts.push('最大输出 ' + applied.maxOutputTokens.toLocaleString('zh-CN'));
-  if (applied.reasoningSupported) parts.push('思考模式');
-  if (applied.inputModalities)
-    parts.push(applied.inputModalities.length === 2 ? '视觉图片输入' : '仅文本输入');
-  if (applied.maxReferenceImages !== undefined)
-    parts.push('参考图上限 ' + applied.maxReferenceImages);
-  if (applied.videoReferences) parts.push('参考上限 ' + referenceSummary(applied.videoReferences));
-  if (applied.maxInputs !== undefined) parts.push('媒体总输入上限 ' + applied.maxInputs);
-  for (const kind of mediaKinds) {
-    const values = applied.inputFormats?.[kind];
-    if (!values) continue;
-    const label = operation === 'audio.clone' ? '音频样本' : '输入' + mediaLabels[kind];
-    parts.push(label + (values.length ? ' ' + values.map(formatName).join('/') : '已关闭'));
+function numberLabel(value: unknown) {
+  if (value == null) return '未设置';
+  return typeof value === 'number' ? value.toLocaleString('zh-CN') : '无效值';
+}
+
+function formatList(values: string[]) {
+  return values.map(formatName).join(' / ') || '未设置';
+}
+
+export function buildAutofillPreview(route: RouteDraft, item: ModelAutofillItem) {
+  const { next, applied, applicable } = applyModelAutofill(route, item);
+  const rows: AutofillDiffRow[] = [];
+  function add(key: AutofillDiffRow['key'], label: string, before: string, after: string) {
+    rows.push({ key, label, before, after, source: SOURCES[key] });
   }
-  return parts;
+
+  const meta = readChatCapabilities(route);
+  for (const key of ['contextWindow', 'maxOutputTokens'] as const) {
+    if (applied[key] === undefined) continue;
+    const label = key === 'contextWindow' ? '上下文窗口' : '最大输出 Token';
+    add(key, label, numberLabel(meta[key]), numberLabel(applied[key]));
+  }
+  if (applied.reasoningSupported) {
+    const disabled = isPlainObject(meta.reasoning) && meta.reasoning.supported === false;
+    add('reasoningSupported', '思考模式', disabled ? '关闭' : '未设置', '开启');
+  }
+  if (applied.inputModalities) {
+    let before = !Array.isArray(meta.inputModalities)
+      ? '未设置'
+      : chatSupportsVision(meta)
+        ? '视觉图片输入'
+        : '仅文本输入';
+    const vision = applied.inputModalities.length === 2;
+    let after = vision ? '视觉图片输入' : '仅文本输入';
+    if (!vision) {
+      // Disabling vision also removes declared image settings, even on a text-only JSON draft.
+      const cleared = [];
+      if ('allowedInputImageTypes' in meta) {
+        before += ' · 图片格式 ' + formatList(declaredFormats(route, 'chat').image);
+        cleared.push('格式');
+      }
+      const budgets = VISION_BUDGET_FIELDS.filter(({ key }) => Object.hasOwn(meta, key));
+      for (const { key, label } of budgets) {
+        before += ` · ${label.split(' (')[0]} ${numberLabel(meta[key])}`;
+      }
+      if (budgets.length) cleared.push('预算');
+      if (cleared.length) after += `（清除图片${cleared.join('与')}）`;
+    }
+    add('inputModalities', '输入能力', before === after ? before + '（自定义）' : before, after);
+  }
+  const spec = route.paramSpec as Record<string, unknown> | undefined;
+  const params = (spec?.parameters ?? {}) as Record<string, unknown>;
+  if (applied.resolutions) {
+    const current = params.resolutions;
+    const before = Array.isArray(current) && current.length ? current.join(' / ') : '未设置';
+    add('resolutions', '视频清晰度', before, applied.resolutions.join(' / '));
+  }
+  if (applied.maxReferenceImages !== undefined)
+    add(
+      'maxReferenceImages',
+      '参考图上限',
+      numberLabel(spec?.maxReferenceImages),
+      numberLabel(applied.maxReferenceImages),
+    );
+  if (applied.videoReferences)
+    add(
+      'videoReferences',
+      '参考上限',
+      referenceSummary(params),
+      referenceSummary(applied.videoReferences),
+    );
+  if (applied.maxInputs !== undefined)
+    add(
+      'maxInputs',
+      '媒体总输入上限',
+      numberLabel(params.maxInputs),
+      numberLabel(applied.maxInputs),
+    );
+  if (applied.inputFormats) {
+    const current = declaredFormats(route, route.operation);
+    for (const kind of mediaKinds) {
+      const values = applied.inputFormats[kind];
+      if (!values) continue;
+      const label = route.operation === 'audio.clone' ? '音频样本' : '输入' + mediaLabels[kind];
+      add(
+        'inputFormats',
+        label,
+        formatList(current[kind]),
+        values.length ? formatList(values) : '已关闭',
+      );
+    }
+  }
+  const notes = autofillNotes(item);
+  if (!rows.length) {
+    notes.unshift(
+      item.status === 'failed'
+        ? '没有可预填的字段'
+        : applicable
+          ? '未回填，可写入的字段与当前草稿一致'
+          : '未回填，当前草稿没有可更新的字段',
+    );
+  }
+  return { next, rows, message: notes.join('；') };
 }
 
-export function autofillFeedback(item: ModelAutofillItem, applied: AppliedAutofillSummary) {
+function autofillNotes(item: ModelAutofillItem) {
   const { onelink, officialDocs, videoReferences, contextRange, maxOutputRange } = item;
   let documentNote: string | undefined;
   if (officialDocs.status !== 'ok' && officialDocs.status !== 'skipped') {
@@ -202,13 +316,12 @@ export function autofillFeedback(item: ModelAutofillItem, applied: AppliedAutofi
         ? `官方参考上限 ${referenceSummary(videoReferences)}，未写入草稿`
         : null,
   ].filter(Boolean);
-  const parts = specParts(item.operation, applied);
-  const failed = !parts.length;
-  const summary = failed
-    ? item.status === 'failed'
-      ? '没有可预填的字段'
-      : '未回填，当前草稿没有可更新的字段'
-    : '已回填 ' + parts.join(' · ');
-  const warnings = item.warnings.map((warning) => WARNING_LABELS[warning]);
-  return { message: [...warnings, summary, ...notes].join('；'), failed };
+  const warnings = item.warnings.map((warning) => {
+    const label = WARNING_LABELS[warning];
+    if (warning !== 'CHANNEL_RESOLUTIONS_DIVERGED') return label;
+    return item.commonResolutions?.length
+      ? `${label}，公共交集为 ${item.commonResolutions.join(' / ')}`
+      : `${label}，无公共交集`;
+  });
+  return [...warnings, ...notes];
 }
