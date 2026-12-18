@@ -62,7 +62,22 @@ export function chatSupportsVision(meta: Fields): boolean {
   return Array.isArray(meta.inputModalities) && meta.inputModalities.includes('image');
 }
 
-function acceptsReferences(spec: Fields) {
+export const VISION_BUDGET_FIELDS = [
+  { key: 'maxRequestImages', label: '单次最大图片数 (1..16)', max: 16 },
+  { key: 'maxRequestImageBytes', label: '单次图片总字节 (1..20971520)', max: 20_971_520 },
+  { key: 'requestImagePixelBudget', label: '像素总预算 (1..16777216)', max: 16_777_216 },
+  { key: 'requestImageMaxBytes', label: '单图最大字节 (1..10485760)', max: 10_485_760 },
+] as const;
+
+/** Vision off also drops the image MIME list and budgets the contract ties to image input. */
+export function setVisionCapability(meta: Fields, enabled: boolean) {
+  meta.inputModalities = enabled ? ['text', 'image'] : ['text'];
+  if (enabled) return;
+  delete meta.allowedInputImageTypes;
+  for (const { key } of VISION_BUDGET_FIELDS) delete meta[key];
+}
+
+export function acceptsImageReferences(spec: Fields) {
   const ops = spec.supportedOperations;
   return (
     spec.allowGenerateReferences === true ||
@@ -97,7 +112,7 @@ export function declaredFormats(
   return formats;
 }
 
-function inputCapabilities(route: Fields, operation: ProviderOperation) {
+export function inputCapabilities(route: Fields, operation: ProviderOperation) {
   const spec = route.paramSpec as Fields | undefined;
   const params = spec?.parameters as Fields | undefined;
   return operation === 'video.generate'
@@ -110,7 +125,7 @@ function inputCapabilities(route: Fields, operation: ProviderOperation) {
         image:
           operation === 'chat'
             ? chatSupportsVision(readChatCapabilities(route))
-            : operation === 'image.generate' && !!spec && acceptsReferences(spec),
+            : operation === 'image.generate' && !!spec && acceptsImageReferences(spec),
         video: false,
         audio: operation === 'audio.clone',
       };

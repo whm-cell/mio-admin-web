@@ -1,5 +1,4 @@
 import { InputMediaFormatsField } from './InputMediaFormatsField';
-import type { RouteDraftPull } from './RouteDraftPullAction';
 import type { ProviderOperation } from '../types';
 import type { RouteDraft } from './routeFormHelpers';
 import {
@@ -11,7 +10,6 @@ import {
 interface AudioRouteFormProps {
   operation: Extract<ProviderOperation, `audio.${string}`>;
   routeDraft: RouteDraft;
-  formatPull?: RouteDraftPull;
   drivers: string[];
   onChange: (next: RouteDraft) => void;
 }
@@ -31,13 +29,7 @@ function readRange(spec: Record<string, unknown>, key: string, fallback: RangeVa
   };
 }
 
-export function AudioRouteForm({
-  operation,
-  routeDraft,
-  drivers,
-  formatPull,
-  onChange,
-}: AudioRouteFormProps) {
+export function AudioRouteForm({ operation, routeDraft, drivers, onChange }: AudioRouteFormProps) {
   const protocol = AUDIO_OPERATION_PROTOCOLS[operation];
   const driverValue = String(routeDraft.driver ?? protocol.driver);
   const driverOptions =
@@ -215,7 +207,7 @@ export function AudioRouteForm({
           </div>
 
           {operation === 'audio.clone' && (
-            <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
+            <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} />
           )}
           <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
             {(

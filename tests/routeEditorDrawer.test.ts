@@ -1,6 +1,7 @@
 import { button, element, fire, textContent } from './componentHarness';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { ModelAutofillItem } from '../src/modelAutofillTypes';
 import { PROVIDER_OPERATIONS } from '../src/types';
 import {
   rawModelId,
@@ -14,7 +15,9 @@ import {
   templateButton,
   jsonField,
   entersVisualMode,
+  numberInput,
   snapshots,
+  timestamp,
 } from './routeEditorFixtures';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -475,8 +478,8 @@ describe('route input formats', () => {
   );
 });
 
-describe('single-route document suggestions', () => {
-  const target = { rawModelId, operation: 'chat' };
+describe('single-route autofill', () => {
+  const target = { rawModelId, operation: 'chat' as const };
   const chatRoute = {
     ...declaration('chat'),
     capabilityMetadata: {
@@ -485,43 +488,59 @@ describe('single-route document suggestions', () => {
       contextWindow: 8000,
     },
   };
-  const success = {
+  const success: ModelAutofillItem = {
     ...target,
     status: 'ok',
-    suggestedFormats: { image: ['image/png'], video: [], audio: [] },
-    source: 'openai-docs',
-    sourceVersion: 'sha256-fixture',
-    sourceUrl: 'https://example.org/docs',
+    fields: {
+      contextWindow: 32_000,
+      maxOutputTokens: 8_000,
+      inputModalities: ['text', 'image'],
+      inputFormats: { image: ['image/png'], video: [], audio: [] },
+    },
+    onelink: { status: 'ok' },
+    officialDocs: {
+      status: 'ok',
+      sourceUrl: 'https://example.org/docs',
+      sourceVersion: 'sha256-fixture',
+    },
     warnings: ['UPSTREAM_FORMATS_FILTERED'],
-    ignoredUpstreamFormats: ['image/gif', 'image/avif'],
+    ignoredFormats: ['image/gif', 'image/avif'],
   };
+  const respond = (item: ModelAutofillItem) =>
+    Response.json({ fetchedAt: timestamp, items: [item] });
   const mount = () => drawer({ ...model, category: 'chat', chatRoute });
-  it('fills formats and existing provenance, shows ignored types, and requires manual publish', async () => {
+  it('fills OneLink limits and document formats in one request and requires manual publish', async () => {
     const ui = mount();
-    ui.fetchMock.mockResolvedValueOnce(Response.json({ items: [success] }));
-    fire(button(ui.view(), '拉取官方格式'), 'onClick');
-    expect(button(ui.view(), '拉取官方格式').props.disabled).toBe(true);
+    ui.fetchMock.mockResolvedValueOnce(respond(success));
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(true);
     await vi.waitFor(() => expect(textContent(ui.view())).toContain('已忽略 GIF/AVIF'));
     expect(renderToStaticMarkup(ui.view())).not.toMatch(
       /image\/(gif|avif|png)|UPSTREAM_FORMATS_FILTERED/,
     );
     expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(true);
     expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(false);
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(32_000);
+    expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('8000');
     const source = element(
       ui.view(),
       (node) => node.type === 'details' && textContent(node).includes('依据与来源设置'),
     );
+    // Provenance stays the operator's declaration; autofill never rewrites it.
     expect(element(source, (node) => node.props['aria-label'] === '依据来源说明').props.value).toBe(
-      success.source,
+      chatRoute.source,
     );
     expect(element(source, (node) => node.props['aria-label'] === '依据版本').props.value).toBe(
-      success.sourceVersion,
+      chatRoute.sourceVersion,
     );
+    const { vendor, driver, submitPath } = chatRoute;
     expect(ui.requests()).toEqual([
       {
-        path: '/api/v1/admin/models/fetch-input-formats',
+        path: '/api/v1/admin/models/autofill',
         method: 'POST',
-        body: { targets: [target] },
+        body: {
+          targets: [{ ...target, draft: { vendor, driver, submitPath, acceptsReferences: true } }],
+        },
       },
     ]);
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
@@ -531,30 +550,136 @@ describe('single-route document suggestions', () => {
     expect(ui.requests()[1].body).toEqual({
       route: {
         ...chatRoute,
-        source: success.source,
-        sourceVersion: success.sourceVersion,
         capabilityMetadata: {
           ...chatRoute.capabilityMetadata,
+          contextWindow: 32_000,
+          maxOutputTokens: 8_000,
           allowedInputImageTypes: ['image/png'],
         },
       },
     });
   });
 
+  it('passes the enabled media kinds of an unsaved video template and previews synchronized limits and formats', async () => {
+    const operation = 'video.generate';
+    const tpl = template(operation);
+    tpl.routeTemplate.paramSpec = {
+      supportedModes: ['full'],
+      parameters: {
+        maxInputs: 4,
+        maxImages: 2,
+        maxVideos: 1,
+        maxAudios: 0,
+        allowedInputMedia: { image: ['image/jpeg'], video: ['video/quicktime'], audio: [] },
+      },
+    };
+    const inputFormats = { image: ['image/png'], video: [], audio: ['audio/mpeg'] };
+    const videoReferences = { maxImages: 9, maxVideos: 0, maxAudios: 3 };
+    const ui = drawer({ ...unroutedModel, category: 'video' }, [tpl], async () =>
+      respond({
+        ...success,
+        operation,
+        fields: { inputFormats },
+        videoReferences,
+        warnings: ['ONELINK_REJECTS_VIDEO'],
+      }),
+    );
+    fire(templateButton(ui.view(), tpl), 'onClick');
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('9 图 / 0 视频 / 3 音频'));
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(JSON.parse(snapshots(ui.view()).at(-1)!)).toMatchObject({
+      paramSpec: {
+        parameters: { ...videoReferences, maxInputs: 9, allowedInputMedia: inputFormats },
+      },
+    });
+    expect(ui.requests()).toEqual([
+      {
+        path: '/api/v1/admin/models/autofill',
+        method: 'POST',
+        body: {
+          targets: [
+            {
+              rawModelId,
+              operation,
+              draft: {
+                vendor: tpl.vendor,
+                driver: tpl.driver,
+                submitPath: tpl.routeTemplate.submitPath,
+                videoMediaKinds: ['image', 'video'],
+              },
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it.each([false, true])(
+    'sends image reference support (%s) and never reports an unchanged draft as filled',
+    async (acceptsReferences) => {
+      const operation = 'image.generate';
+      const tpl = template(operation);
+      tpl.routeTemplate.paramSpec = {
+        supportedOperations: ['generate'],
+        allowGenerateReferences: acceptsReferences,
+        maxReferenceImages: acceptsReferences ? 16 : 0,
+        allowedInputImageTypes: acceptsReferences ? ['image/png'] : [],
+      };
+      const ui = drawer(unroutedModel, [tpl], async () =>
+        respond({
+          ...success,
+          operation,
+          fields: { maxReferenceImages: 16 },
+        }),
+      );
+      fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+      await vi.waitFor(() => expect(textContent(ui.view())).toContain('未回填'));
+      const status = element(
+        ui.view(),
+        (node) => node.props.role === 'status' && textContent(node).includes('未回填'),
+      );
+      expect(status.props.className).toContain('text-rose-700');
+      expect(textContent(ui.view())).not.toContain('已回填');
+      expect(ui.requests()[0].body).toEqual({
+        targets: [
+          {
+            rawModelId,
+            operation,
+            draft: {
+              vendor: tpl.vendor,
+              driver: tpl.driver,
+              submitPath: tpl.routeTemplate.submitPath,
+              acceptsReferences,
+            },
+          },
+        ],
+      });
+    },
+  );
+
   it.each([
-    ['upstream_unreachable', '官方页面不可达'],
-    ['unsupported_vendor', '暂无可用'],
-    ['parse_failed', '未提供完整'],
-    ['network', '格式拉取失败'],
+    ['upstream_unreachable', '官方文档不可达'],
+    ['unsupported_vendor', '暂无已映射的官方文档'],
+    ['parse_failed', '未给出完整格式'],
+    ['network', '回填失败'],
   ])('preserves draft selections after %s', async (status, message) => {
     const ui = mount();
     fire(button(ui.view(), 'JPG'), 'onClick');
     if (status === 'network') ui.fetchMock.mockRejectedValueOnce(new TypeError('offline'));
     else
       ui.fetchMock.mockResolvedValueOnce(
-        Response.json({ items: [{ ...target, status, reason: 'unavailable' }] }),
+        respond({
+          ...success,
+          status: 'failed',
+          fields: {},
+          onelink: { status: 'not_found' },
+          officialDocs: { status: status as 'upstream_unreachable', reason: 'unavailable' },
+          warnings: [],
+          ignoredFormats: undefined,
+        }),
       );
-    fire(button(ui.view(), '拉取官方格式'), 'onClick');
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     await vi.waitFor(() => expect(textContent(ui.view())).toContain(message));
     fire(button(ui.view(), 'JSON'), 'onClick');
     expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual({
@@ -566,7 +691,7 @@ describe('single-route document suggestions', () => {
     });
   });
 
-  it('cancels a pull when the draft no longer uses the saved protocol', async () => {
+  it('ignores a late response after the operator edits the vendor', async () => {
     const ui = mount();
     let finish!: (response: Response) => void;
     ui.fetchMock.mockReturnValueOnce(
@@ -574,26 +699,24 @@ describe('single-route document suggestions', () => {
         finish = resolve;
       }),
     );
-    fire(button(ui.view(), '拉取官方格式'), 'onClick');
-    const signal = ui.fetchMock.mock.calls[0][1]?.signal;
-    const vendor = (value: string) =>
-      fire(
-        element(ui.view(), (node) => node.props.placeholder === 'openai / anthropic / volcengine'),
-        'onChange',
-        { target: { value } },
-      );
-    vendor('new-vendor');
-    expect(textContent(ui.view())).not.toContain('拉取官方格式');
-    expect(signal?.aborted).toBe(true);
-    finish(Response.json({ items: [success] }));
-    await Promise.resolve();
-    vendor(chatRoute.vendor);
-    expect(button(ui.view(), '拉取官方格式').props.disabled).toBe(false);
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    ui.view();
+    fire(
+      element(ui.view(), (node) => node.props.placeholder === 'openai / anthropic / volcengine'),
+      'onChange',
+      { target: { value: 'new-vendor' } },
+    );
+    ui.view();
+    expect(ui.fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    const late = respond(success);
+    finish(late);
+    await vi.waitFor(() => expect(late.bodyUsed).toBe(true));
     expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(false);
     expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(true);
+    expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(false);
   });
 
-  it('aborts a pending document request on operation switch and rejects a late response', async () => {
+  it('aborts a pending autofill request on operation switch and rejects a late response', async () => {
     const ui = mount();
     let finish!: (response: Response) => void;
     ui.fetchMock.mockReturnValueOnce(
@@ -601,13 +724,14 @@ describe('single-route document suggestions', () => {
         finish = resolve;
       }),
     );
-    fire(button(ui.view(), '拉取官方格式'), 'onClick');
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     const signal = ui.fetchMock.mock.calls[0][1]?.signal;
-    selectOperation(ui.view(), 'audio.clone');
+    selectOperation(ui.view(), 'image.generate');
     ui.view();
     expect(signal?.aborted).toBe(true);
-    finish(Response.json({ items: [success] }));
-    await Promise.resolve();
+    const late = respond(success);
+    finish(late);
+    await vi.waitFor(() => expect(late.bodyUsed).toBe(true));
     selectOperation(ui.view(), 'chat');
     fire(button(ui.view(), 'JSON'), 'onClick');
     expect(JSON.parse(String(jsonField(ui.view()).props.value))).toEqual(chatRoute);

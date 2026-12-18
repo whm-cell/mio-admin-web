@@ -680,9 +680,23 @@ describe('input format endpoints', () => {
       unchanged: 0,
       revisions: [{ ...target, id: 'revision', action: 'update', declarationVersion: 13 }],
     };
+    const autofilled = {
+      fetchedAt: '2026-12-05T05:00:00.000Z',
+      items: [
+        {
+          ...target,
+          status: 'ok',
+          fields: { contextWindow: 128_000 },
+          onelink: { status: 'ok' },
+          officialDocs: { status: 'ok', sourceUrl: 'https://example.org', sourceVersion: 'v1' },
+          warnings: [],
+        },
+      ],
+    };
     const fetchMock = vi
       .fn<typeof fetch>()
       .mockResolvedValueOnce(jsonResponse(fetched))
+      .mockResolvedValueOnce(jsonResponse(autofilled))
       .mockResolvedValueOnce(jsonResponse(patch))
       .mockResolvedValueOnce(jsonResponse(preview))
       .mockResolvedValueOnce(jsonResponse(receipt));
@@ -690,12 +704,24 @@ describe('input format endpoints', () => {
     const controller = new AbortController();
     const targets = [target, { ...target, operation: 'audio.clone' as const }];
     await expect(adminApi.fetchInputFormats(targets, controller.signal)).resolves.toEqual(fetched);
+    const draft = {
+      vendor: 'openai',
+      driver: 'openai-chat',
+      submitPath: '/v1/chat/completions',
+      acceptsReferences: false,
+    };
+    const autofillTargets = [{ ...target, draft }];
+    await expect(adminApi.fetchModelAutofill(autofillTargets, controller.signal)).resolves.toEqual(
+      autofilled,
+    );
     await expect(adminApi.exportInputFormats()).resolves.toEqual(patch);
     await expect(adminApi.previewInputFormats(patch)).resolves.toEqual(preview);
     await expect(adminApi.publishInputFormats(publish)).resolves.toEqual(receipt);
     expect(fetchMock.mock.calls[0][1]?.signal).toBe(controller.signal);
+    expect(fetchMock.mock.calls[1][1]?.signal).toBe(controller.signal);
     expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method, init?.body])).toEqual([
       ['/api/v1/admin/models/fetch-input-formats', 'POST', JSON.stringify({ targets })],
+      ['/api/v1/admin/models/autofill', 'POST', JSON.stringify({ targets: autofillTargets })],
       ['/api/v1/admin/models/input-formats/export', 'GET', undefined],
       ['/api/v1/admin/models/input-formats/preview', 'POST', JSON.stringify(patch)],
       ['/api/v1/admin/models/input-formats/publish', 'POST', JSON.stringify(publish)],

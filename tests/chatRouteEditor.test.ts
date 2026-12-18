@@ -1,7 +1,7 @@
 import { button, element, fire, textContent } from './componentHarness';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { OneLinkAvailableSpec, OneLinkModelSpecItem } from '../src/types';
+import type { ModelAutofillItem } from '../src/modelAutofillTypes';
 import {
   rawModelId,
   timestamp,
@@ -21,27 +21,35 @@ import {
 
 afterEach(() => vi.unstubAllGlobals());
 
-function specResult(overrides: Partial<OneLinkAvailableSpec> = {}): OneLinkAvailableSpec {
+function autofillItem(overrides: Partial<ModelAutofillItem> = {}): ModelAutofillItem {
   return {
     rawModelId,
+    operation: 'chat',
     status: 'ok',
-    contextWindow: 512_000,
-    maxOutputTokens: 64_000,
-    supportsVision: true,
-    contextRange: null,
-    maxOutputRange: null,
-    activeChannelCount: 2,
+    fields: {
+      contextWindow: 512_000,
+      maxOutputTokens: 64_000,
+      inputModalities: ['text', 'image'],
+      reasoningSupported: true,
+      inputFormats: { image: ['image/png'], video: [], audio: [] },
+    },
+    onelink: { status: 'ok' },
+    officialDocs: {
+      status: 'ok',
+      sourceUrl: 'https://example.org/docs',
+      sourceVersion: 'sha256-fixture',
+    },
     warnings: [],
     ...overrides,
   };
 }
 
-function specsResponse(item: OneLinkModelSpecItem): Response {
+function autofillResponse(item: ModelAutofillItem): Response {
   return Response.json({ fetchedAt: timestamp, items: [item] });
 }
 
-describe('OneLink specs and reasoning', () => {
-  it('prefills only chat specs, explains channel limits and keeps publication behind the existing confirmation', async () => {
+describe('one-click autofill', () => {
+  it('fills OneLink limits and official formats from a single request and keeps publication behind confirmation', async () => {
     const metadata = {
       contextWindow: 200_000,
       maxOutputTokens: 32_000,
@@ -49,35 +57,31 @@ describe('OneLink specs and reasoning', () => {
       reasoning: { supported: true, efforts: ['medium'] },
       cacheRetention: 'short',
     };
-    const ui = drawer(chatModel(metadata), undefined, async () =>
-      specsResponse(
-        specResult({
-          contextRange: [512_000, 1_000_000],
-          maxOutputRange: [64_000, 128_000],
-          warnings: ['CHANNEL_LIMITS_DIVERGED'],
-        }),
-      ),
-    );
-    selectOperation(ui.view(), 'image.generate');
-    expect(renderToStaticMarkup(ui.view())).not.toContain('从 OneLink 拉取规格');
-    selectOperation(ui.view(), 'chat');
-
-    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
-    expect(button(ui.view(), '从 OneLink 拉取规格').props.disabled).toBe(true);
-    expect(renderToStaticMarkup(ui.view())).toContain('正在拉取规格');
+    const ui = drawer(chatModel(metadata), undefined, async () => autofillResponse(autofillItem()));
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(true);
+    expect(renderToStaticMarkup(ui.view())).toContain('正在回填');
     await vi.waitFor(() => {
       expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(512_000);
       expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('64000');
     });
     const html = renderToStaticMarkup(ui.view());
-    expect(html).toContain('线路额度不同');
-    expect(html).toContain('512,000–1,000,000');
-    expect(html).not.toContain('CHANNEL_LIMITS_DIVERGED');
+    expect(html).toContain('已回填');
+    expect(html).not.toContain('onelink');
+    const { vendor, driver, submitPath } = declaration('chat');
     expect(ui.requests()).toEqual([
       {
-        path: '/api/v1/admin/onelink/model-specs',
+        path: '/api/v1/admin/models/autofill',
         method: 'POST',
-        body: { rawModelIds: [rawModelId] },
+        body: {
+          targets: [
+            {
+              rawModelId,
+              operation: 'chat',
+              draft: { vendor, driver, submitPath, acceptsReferences: false },
+            },
+          ],
+        },
       },
     ]);
 
@@ -95,14 +99,119 @@ describe('OneLink specs and reasoning', () => {
             contextWindow: 512_000,
             maxOutputTokens: 64_000,
             inputModalities: ['text', 'image'],
-            allowedInputImageTypes: ['image/jpeg', 'image/png', 'image/webp'],
+            allowedInputImageTypes: ['image/png'],
           },
         },
       },
     });
   });
 
-  it('localizes a failed item and leaves existing values and vision budgets intact on null suggestions', async () => {
+  it('sends the current visual switch on each click and shows unconfirmed formats only on an active draft', async () => {
+    const ui = drawer(chatModel({ inputModalities: ['text'] }), undefined, async () =>
+      autofillResponse(
+        autofillItem({
+          fields: { inputFormats: { image: ['image/png'], video: [], audio: [] } },
+          warnings: ['ONELINK_UNCONFIRMED'],
+        }),
+      ),
+    );
+    const vision = () =>
+      element(
+        element(
+          ui.view(),
+          (node) => node.type === 'label' && textContent(node).includes('支持视觉图片输入'),
+        ),
+        (node) => node.type === 'input',
+      );
+    fire(vision(), 'onChange', { target: { checked: true } });
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('已回填 输入图片 PNG'));
+    const status = element(
+      ui.view(),
+      (node) => node.props.role === 'status' && textContent(node).includes('已回填'),
+    );
+    expect(textContent(status)).toContain(
+      'OneLink 未确认该能力，以下官方配置仅供参考，请核实中转站支持后再发布',
+    );
+    expect(status.props.title).toBe(textContent(status));
+    expect(textContent(status)).not.toContain('ONELINK_UNCONFIRMED');
+    expect(vision().props.checked).toBe(true);
+    fire(vision(), 'onChange', { target: { checked: false } });
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('未回填'));
+    expect(textContent(ui.view())).not.toContain('已回填');
+    expect(vision().props.checked).toBe(false);
+    const { vendor, driver, submitPath } = declaration('chat');
+    expect(ui.requests().map(({ body }) => body)).toEqual(
+      [true, false].map((acceptsReferences) => ({
+        targets: [
+          {
+            rawModelId,
+            operation: 'chat',
+            draft: { vendor, driver, submitPath, acceptsReferences },
+          },
+        ],
+      })),
+    );
+  });
+
+  it('uses the edited protocol on a new template and blocks preview when the output exceeds the draft window', async () => {
+    const tpl = chatTemplate({ inputModalities: ['text'], contextWindow: 32_000 });
+    const suggestion = autofillItem({
+      fields: { maxOutputTokens: 64_000 },
+      warnings: ['CHANNEL_LIMITS_DIVERGED'],
+      maxOutputRange: [64_000, 80_000],
+    });
+    const ui = drawer({ ...unroutedModel, category: 'chat' }, [tpl], async () =>
+      autofillResponse(suggestion),
+    );
+    fire(templateButton(ui.view(), tpl), 'onClick');
+    fire(
+      element(ui.view(), (node) => node.type === 'select' && node.props.value === tpl.driver),
+      'onChange',
+      { target: { value: declaration('chat').driver } },
+    );
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() =>
+      expect(numberInput(ui.view(), '最大输出 Token').props).toMatchObject({
+        value: '64000',
+        max: 32_000,
+        'aria-invalid': true,
+      }),
+    );
+    const status = element(
+      ui.view(),
+      (node) => node.props.role === 'status' && textContent(node).includes('已回填'),
+    );
+    expect(textContent(status)).toContain('线路额度不同');
+    expect(textContent(status)).toContain('64,000–80,000');
+    expect(status.props.title).toBe(textContent(status));
+    expect(textContent(ui.view())).toContain('最大输出 Token 不能超过上下文窗口（32000）');
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(snapshots(ui.view())).toEqual([]);
+    expect(ui.requests()).toEqual([
+      {
+        path: '/api/v1/admin/models/autofill',
+        method: 'POST',
+        body: {
+          targets: [
+            {
+              rawModelId,
+              operation: 'chat',
+              draft: {
+                vendor: tpl.vendor,
+                driver: declaration('chat').driver,
+                submitPath: tpl.routeTemplate.submitPath,
+                acceptsReferences: false,
+              },
+            },
+          ],
+        },
+      },
+    ]);
+  });
+
+  it('explains failures in Chinese and leaves stored values, vision and budgets untouched', async () => {
     const metadata = {
       contextWindow: 128_000,
       maxOutputTokens: 24_000,
@@ -113,33 +222,53 @@ describe('OneLink specs and reasoning', () => {
     const reply = vi
       .fn<() => Promise<Response>>()
       .mockResolvedValueOnce(
-        specsResponse({ rawModelId, status: 'failed', errorCode: 'UPSTREAM_TIMEOUT' }),
+        autofillResponse(
+          autofillItem({
+            status: 'failed',
+            fields: {},
+            onelink: { status: 'failed', errorCode: 'UPSTREAM_TIMEOUT' },
+            officialDocs: { status: 'upstream_unreachable', reason: 'UPSTREAM_UNAVAILABLE' },
+          }),
+        ),
       )
       .mockResolvedValueOnce(
-        specsResponse(
-          specResult({
-            contextWindow: null,
-            maxOutputTokens: null,
-            supportsVision: null,
-            warnings: ['CONTEXT_UNIT_SUSPECT', 'MAX_OUTPUT_MISSING'],
+        autofillResponse(
+          autofillItem({
+            fields: { inputModalities: ['text'] },
+            officialDocs: { status: 'skipped', reason: 'VISION_DISABLED_BY_ONELINK' },
+            warnings: ['VISION_DISABLED_BY_ONELINK'],
           }),
         ),
       );
     const ui = drawer(chatModel(metadata), undefined, reply);
-    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
-    await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('OneLink 响应超时'));
-    expect(renderToStaticMarkup(ui.view())).not.toContain('UPSTREAM_TIMEOUT');
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('没有可预填的字段'));
+    const html = renderToStaticMarkup(ui.view());
+    expect(html).toContain('OneLink 查询失败');
+    expect(html).toContain('官方文档不可达');
+    expect(html).not.toContain('UPSTREAM_TIMEOUT');
     expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('24000');
 
-    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
-    await vi.waitFor(() => expect(renderToStaticMarkup(ui.view())).toContain('单位疑似有误'));
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() =>
+      expect(renderToStaticMarkup(ui.view())).toContain('OneLink 判定该型号不支持图片输入'),
+    );
+    expect(textContent(ui.view())).not.toContain('官方文档不可达');
+    expect(textContent(ui.view())).not.toContain('官方文档不可用');
     fire(button(ui.view(), 'JSON'), 'onClick');
-    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toMatchObject({
-      capabilityMetadata: metadata,
+    // Vision off also drops the image budget the route contract ties to image input.
+    const stored = JSON.parse(String(jsonField(ui.view()).props.value)) as {
+      capabilityMetadata: Record<string, unknown>;
+    };
+    expect(stored.capabilityMetadata).toMatchObject({
+      contextWindow: 128_000,
+      maxOutputTokens: 24_000,
+      inputModalities: ['text'],
     });
+    expect(stored.capabilityMetadata).not.toHaveProperty('maxRequestImages');
     expect(ui.requests().map(({ path }) => path)).toEqual([
-      '/api/v1/admin/onelink/model-specs',
-      '/api/v1/admin/onelink/model-specs',
+      '/api/v1/admin/models/autofill',
+      '/api/v1/admin/models/autofill',
     ]);
   });
 
@@ -153,11 +282,11 @@ describe('OneLink specs and reasoning', () => {
       undefined,
       () => pending,
     );
-    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     fire(numberInput(ui.view(), '上下文窗口（可选）'), 'onChange', { target: { value: '196000' } });
     expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(196_000);
     expect(ui.fetchMock.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-    const first = specsResponse(specResult());
+    const first = autofillResponse(autofillItem({ fields: { contextWindow: 512_000 } }));
     finish(first);
     await vi.waitFor(() => expect(first.bodyUsed).toBe(true));
     expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(196_000);
@@ -165,11 +294,11 @@ describe('OneLink specs and reasoning', () => {
     pending = new Promise<Response>((resolve) => {
       finish = resolve;
     });
-    fire(button(ui.view(), '从 OneLink 拉取规格'), 'onClick');
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
     selectOperation(ui.view(), 'image.generate');
-    expect(renderToStaticMarkup(ui.view())).not.toContain('从 OneLink 拉取规格');
+    ui.view();
     expect(ui.fetchMock.mock.calls[1]?.[1]?.signal?.aborted).toBe(true);
-    const second = specsResponse(specResult());
+    const second = autofillResponse(autofillItem({ operation: 'image.generate', fields: {} }));
     finish(second);
     await vi.waitFor(() => expect(second.bodyUsed).toBe(true));
     expect(operationSelect(ui.view()).props.value).toBe('image.generate');

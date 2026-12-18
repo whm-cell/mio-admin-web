@@ -1,12 +1,12 @@
 import { InputMediaFormatsField } from './InputMediaFormatsField';
-import type { RouteDraftPull } from './RouteDraftPullAction';
 import {
   chatSupportsVision,
   normalizeInputFormats,
   readChatCapabilities,
+  setVisionCapability,
+  VISION_BUDGET_FIELDS,
 } from './inputMediaFormats';
-import { RouteDraftPullAction } from './RouteDraftPullAction';
-import { adminApi, ApiClientError } from '../api';
+import { ApiClientError } from '../api';
 import type {
   OneLinkModelSpecItem,
   OneLinkModelSpecValues,
@@ -19,20 +19,11 @@ import { validateChatOutputBudget } from './routeFormHelpers';
 
 interface ChatRouteFormProps {
   routeDraft: RouteDraft;
-  formatPull?: RouteDraftPull;
   drivers: string[];
   onChange: (next: RouteDraft) => void;
-  specPull?: RouteDraftPull;
 }
 
 const REASONING_EFFORTS = ['low', 'medium', 'high'] as const;
-
-const VISION_BUDGET_FIELDS = [
-  { key: 'maxRequestImages', label: '单次最大图片数 (1..16)', max: 16 },
-  { key: 'maxRequestImageBytes', label: '单次图片总字节 (1..20971520)', max: 20_971_520 },
-  { key: 'requestImagePixelBudget', label: '像素总预算 (1..16777216)', max: 16_777_216 },
-  { key: 'requestImageMaxBytes', label: '单图最大字节 (1..10485760)', max: 10_485_760 },
-] as const;
 
 const SPEC_FAILURE_LABELS: Record<OneLinkSpecFailure, string> = {
   UPSTREAM_TIMEOUT: 'OneLink 响应超时，请稍后再试。',
@@ -73,13 +64,6 @@ export function hasChatImageBudget(route: Record<string, unknown>): boolean {
   return VISION_BUDGET_FIELDS.some(({ key }) => Object.hasOwn(meta, key));
 }
 
-function setVisionCapability(meta: Record<string, unknown>, enabled: boolean) {
-  meta.inputModalities = enabled ? ['text', 'image'] : ['text'];
-  if (!enabled) {
-    for (const { key } of VISION_BUDGET_FIELDS) delete meta[key];
-  }
-}
-
 export function applyChatModelSpecs(route: RouteDraft, specs: OneLinkModelSpecValues): RouteDraft {
   const { contextWindow, maxOutputTokens, supportsVision } = specs;
   if (contextWindow === null && maxOutputTokens === null && supportsVision === null) return route;
@@ -94,44 +78,7 @@ export function formatSpecRange(range: [number, number]): string {
   return range.map((value) => value.toLocaleString('zh-CN')).join('–');
 }
 
-function ChatModelSpecsAction({
-  rawModelId,
-  routeDraft,
-  onApply,
-}: RouteDraftPull & { routeDraft: RouteDraft }) {
-  return (
-    <RouteDraftPullAction
-      rawModelId={rawModelId}
-      onApply={onApply}
-      routeDraft={routeDraft}
-      label="从 OneLink 拉取规格"
-      pending="正在拉取规格…"
-      failure={(error) => modelSpecRequestError(error, '规格拉取失败，请稍后再试。')}
-      load={async (signal) => {
-        const {
-          items: [spec],
-        } = await adminApi.fetchOneLinkModelSpecs([rawModelId], signal);
-        if (spec.status !== 'ok') return { message: modelSpecFailure(spec), failed: true };
-        const next = applyChatModelSpecs(routeDraft, spec);
-        const warnings = spec.warnings.map((warning) => SPEC_WARNING_LABELS[warning]);
-        const ranges = [
-          spec.contextRange && `上下文 ${formatSpecRange(spec.contextRange)}`,
-          spec.maxOutputRange && `最大输出 ${formatSpecRange(spec.maxOutputRange)}`,
-        ].filter(Boolean);
-        const outcome = next === routeDraft ? '未提供可预填的规格。' : '已将规格建议填入草稿。';
-        return { next, message: [...warnings, ...ranges].join(' ') || outcome };
-      }}
-    />
-  );
-}
-
-export function ChatRouteForm({
-  routeDraft,
-  drivers,
-  formatPull,
-  onChange,
-  specPull,
-}: ChatRouteFormProps) {
+export function ChatRouteForm({ routeDraft, drivers, onChange }: ChatRouteFormProps) {
   const capabilityMetadata = readChatCapabilities(routeDraft);
   const chatContextWindow = readChatContextWindow(routeDraft);
   const chatBudgetError = validateChatOutputBudget(routeDraft);
@@ -151,9 +98,6 @@ export function ChatRouteForm({
         updateMeta={updateMeta}
       />
       <div className="space-y-3 pt-3 border-t border-slate-100">
-        {specPull && (
-          <ChatModelSpecsAction key={specPull.rawModelId} routeDraft={routeDraft} {...specPull} />
-        )}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
           <div>
             <label
@@ -273,7 +217,7 @@ export function ChatRouteForm({
           </div>
         </div>
 
-        <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
+        <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} />
         <ChatReasoningSettings capabilityMetadata={capabilityMetadata} updateMeta={updateMeta} />
         {/* Collapsible vision image budget */}
         {hasVision && (

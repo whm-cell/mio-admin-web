@@ -1,7 +1,6 @@
 import type { MediaProtocol, RouteTemplateItem } from '../types';
 import { normalizeInputFormats } from './inputMediaFormats';
 import { InputMediaFormatsField } from './InputMediaFormatsField';
-import type { RouteDraftPull } from './RouteDraftPullAction';
 import {
   deriveMatrixBounds,
   ImageResolutionMatrixEditor,
@@ -27,7 +26,6 @@ interface ImageRouteFormProps {
   protocol?: MediaProtocol;
   protocolTemplate?: RouteTemplateItem;
   routeDraft: RouteDraft;
-  formatPull?: RouteDraftPull;
   drivers: string[];
   dynamicUiHints: {
     sizes: string[];
@@ -182,7 +180,6 @@ export function ImageRouteForm({
   protocolTemplate,
   drivers,
   dynamicUiHints,
-  formatPull,
   onChange,
 }: ImageRouteFormProps) {
   const paramSpec = (routeDraft.paramSpec as Record<string, unknown> | undefined) ?? {};
@@ -375,7 +372,7 @@ export function ImageRouteForm({
           </div>
         </div>
 
-        <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
+        <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} />
         {supportsMatrix && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
             <span className="font-medium text-slate-700">分辨率与画幅配置方式</span>

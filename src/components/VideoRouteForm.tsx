@@ -2,7 +2,6 @@ import type { MediaProtocol, RouteTemplateItem } from '../types';
 import { templateAllowsAutomaticDuration, mediaModeLabel } from './mediaProtocols';
 import { normalizeInputFormats } from './inputMediaFormats';
 import { InputMediaFormatsField } from './InputMediaFormatsField';
-import type { RouteDraftPull } from './RouteDraftPullAction';
 import type { RouteDraft } from './routeFormHelpers';
 import {
   createEmptyVideoParameters,
@@ -17,7 +16,6 @@ interface VideoRouteFormProps {
   protocol?: MediaProtocol;
   protocolTemplate?: RouteTemplateItem;
   routeDraft: RouteDraft;
-  formatPull?: RouteDraftPull;
   drivers: string[];
   onChange: (next: RouteDraft) => void;
 }
@@ -35,7 +33,6 @@ const NUMERIC_LIMIT_FIELDS = [
 export function VideoRouteForm({
   routeDraft,
   drivers,
-  formatPull,
   onChange,
   protocol,
   protocolTemplate,
@@ -263,7 +260,6 @@ export function VideoRouteForm({
               updateParams={updateParams}
               routeDraft={routeDraft}
               onChange={onChange}
-              formatPull={formatPull}
             />
           </div>
         )}
@@ -278,7 +274,6 @@ function VideoParameterFields({
   updateParams,
   routeDraft,
   onChange,
-  formatPull,
 }: Omit<VideoRouteFormProps, 'drivers'> & {
   parameters: Record<string, unknown>;
   updateParams: (patch: Record<string, unknown>) => void;
@@ -419,7 +414,7 @@ function VideoParameterFields({
           />
         </div>
       </div>
-      <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} pull={formatPull} />
+      <InputMediaFormatsField routeDraft={routeDraft} onChange={onChange} />
       <div className="flex flex-wrap gap-4 pt-1">
         <label className="inline-flex items-center gap-1.5 cursor-pointer">
           <input

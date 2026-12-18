@@ -12,7 +12,6 @@ import {
 import { useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { adminApi } from '../api';
-import { hasMediaInputs } from './inputMediaFormats';
 import { routeForOperation, useRouteEditor } from './useRouteEditor';
 import { PROVIDER_OPERATIONS } from '../types';
 import type {
@@ -28,6 +27,7 @@ import { ModelMetadataSection, PublishDiffBox } from './RouteDrawerSections';
 import type { RouteFormDrivers } from './routeFormHelpers';
 import { imageRouteChoices } from './routeFormHelpers';
 import { RouteModalityForm } from './RouteModalityForm';
+import { ModelAutofillAction } from './ModelAutofillAction';
 
 interface RouteEditorDrawerProps {
   model: AdminModelItem;
@@ -276,18 +276,8 @@ function RouteDraftFields({
     dynamicUiHints,
     syncDraft,
     applyFetchedDraft,
-    currentBaselineRoute,
   } = state;
   const { mode: editorMode, text: jsonText } = editor;
-  const pull = { rawModelId: model.rawModelId, onApply: applyFetchedDraft };
-  // The endpoint selects the document from the persisted protocol, never the unsaved draft.
-  const canFetchFormats =
-    model.rawModelId &&
-    currentBaselineRoute &&
-    currentBaselineRoute.vendor === routeDraft.vendor &&
-    currentBaselineRoute.driver === routeDraft.driver &&
-    currentBaselineRoute.submitPath === routeDraft.submitPath &&
-    hasMediaInputs(currentBaselineRoute, activeOperation);
   return (
     <>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -308,8 +298,16 @@ function RouteDraftFields({
           </select>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="inline-flex rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
+        <div className="flex min-w-0 items-center gap-2">
+          {!!model.rawModelId && editorMode === 'visual' && (
+            <ModelAutofillAction
+              key={model.rawModelId + '\0' + activeOperation}
+              rawModelId={model.rawModelId}
+              routeDraft={routeDraft}
+              onApply={applyFetchedDraft}
+            />
+          )}
+          <div className="inline-flex shrink-0 rounded-lg border border-slate-200 p-0.5 bg-slate-50 text-xs">
             <button
               type="button"
               onClick={switchToVisual}
@@ -382,8 +380,6 @@ function RouteDraftFields({
           drivers={drivers}
           dynamicUiHints={dynamicUiHints}
           onChange={syncDraft}
-          specPull={pull}
-          formatPull={canFetchFormats ? pull : undefined}
         />
       )}
     </>

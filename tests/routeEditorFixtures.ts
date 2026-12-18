@@ -124,7 +124,7 @@ export const unroutedModel = {
 export function drawer(
   currentModel: AdminModelItem = model,
   templates = PROVIDER_OPERATIONS.map(template),
-  specResponse?: () => Promise<Response>,
+  autofillResponse?: () => Promise<Response>,
   mediaProtocols?: MediaProtocol[],
 ) {
   const frame = new HookFrame();
@@ -155,9 +155,9 @@ export function drawer(
   const fetchMock = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {
     const endpoint = `${init?.method} ${String(input)}`;
     switch (endpoint) {
-      case 'POST /api/v1/admin/onelink/model-specs':
-        if (specResponse) return specResponse();
-        throw new Error('Unexpected specs request');
+      case 'POST /api/v1/admin/models/autofill':
+        if (autofillResponse) return autofillResponse();
+        throw new Error('Unexpected autofill request');
       case 'POST /api/v1/admin/routes':
         return new Response(JSON.stringify({ total: 1, inserted: 0, updated: 1, unchanged: 0 }));
       case 'DELETE /api/v1/admin/routes':

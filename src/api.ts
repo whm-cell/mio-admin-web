@@ -6,6 +6,7 @@ import type {
   InputFormatsPatch,
   InputFormatTarget,
 } from './inputFormatTypes';
+import type { ModelAutofillResponse, ModelAutofillTarget } from './modelAutofillTypes';
 import { PROVIDER_OPERATIONS } from './types';
 import type {
   AdminAccount,
@@ -315,6 +316,13 @@ export const adminApi = {
 
   fetchInputFormats: (targets: readonly InputFormatTarget[], signal?: AbortSignal) =>
     request<{ items: InputFormatFetchItem[] }>('/models/fetch-input-formats', {
+      method: 'POST',
+      body: JSON.stringify({ targets }),
+      signal,
+    }),
+
+  fetchModelAutofill: (targets: readonly ModelAutofillTarget[], signal?: AbortSignal) =>
+    request<ModelAutofillResponse>('/models/autofill', {
       method: 'POST',
       body: JSON.stringify({ targets }),
       signal,
