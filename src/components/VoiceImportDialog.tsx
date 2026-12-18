@@ -21,11 +21,17 @@ function entryLabel(row: unknown) {
 interface Report {
   rows: unknown[];
   results: VoiceReceipt[];
+  published: boolean;
 }
 
-function ImportReport({ rows, results }: Report) {
+function ImportReport({ rows, results, published }: Report) {
   const [status, setStatus] = useState('');
   const counts = { created: 0, duplicate: 0, failed: 0 };
+  const descriptions = {
+    created: published ? '已上架' : '未上架',
+    duplicate: '保留原资料',
+    failed: '未提供原因',
+  };
   for (const result of results) counts[result.status]++;
   const filtered = results.filter((result) => !status || result.status === status);
   return (
@@ -76,14 +82,7 @@ function ImportReport({ rows, results }: Report) {
                 >
                   {labels[status]}
                 </td>
-                <td className="break-all p-2">
-                  {reason ||
-                    (status === 'created'
-                      ? '未上架'
-                      : status === 'duplicate'
-                        ? '保留原资料'
-                        : '未提供原因')}
-                </td>
+                <td className="break-all p-2">{reason || descriptions[status]}</td>
               </tr>
             ))}
           </tbody>
@@ -122,6 +121,7 @@ export function VoiceImportDialog({
   onSessionExpired,
 }: DialogActions & { onImported: () => void }) {
   const [file, setFile] = useState<File | null>(null);
+  const [published, setPublished] = useState(false);
   const [report, setReport] = useState<Report | null>(null);
 
   async function importFile() {
@@ -135,8 +135,8 @@ export function VoiceImportDialog({
       throw new Error('文件不是有效的 UTF-8 编码，请以 UTF-8 重新保存后导入。');
     }
     const rows = parseItems(json);
-    const { items } = await voiceLibraryApi.importJson(json);
-    setReport({ rows, results: items });
+    const { items } = await voiceLibraryApi.importJson(rows, published);
+    setReport({ rows, results: items, published });
     onImported();
   }
 
@@ -152,8 +152,8 @@ export function VoiceImportDialog({
       ) : (
         <>
           <p className="leading-relaxed">
-            选择包含 1–1000 条音色的 UTF-8 JSON 文件，最大 1 MiB。新增音色均未上架，重复的上游 ID
-            将保留原资料。
+            选择包含 1–1000 条音色的 UTF-8 JSON 文件，最大 1 MiB。重复的上游 ID
+            保留原资料和上架状态。
           </p>
           <div className="space-y-2 rounded-lg bg-slate-50 p-3">
             <p className="font-medium">JSON 示例</p>
@@ -167,6 +167,18 @@ export function VoiceImportDialog({
               和字符串数组 tags。
             </p>
           </div>
+          <label className="flex items-center gap-2">
+            <span>新增音色</span>
+            <select
+              aria-label="导入上架状态"
+              className={voiceField}
+              value={published ? 'published' : 'unpublished'}
+              onChange={(event) => setPublished(event.target.value === 'published')}
+            >
+              <option value="unpublished">保存为未上架</option>
+              <option value="published">直接上架</option>
+            </select>
+          </label>
           <input
             type="file"
             aria-label="选择音色 JSON 文件"

@@ -1,15 +1,5 @@
 import { adminRequest } from './api';
 
-interface ModelIdentity {
-  modelId: string;
-  catalogModelKey: string;
-}
-
-export interface VoiceModel extends ModelIdentity {
-  name: string;
-  enabled: boolean;
-}
-
 interface VoiceMetadata {
   language: string | null;
   accent: string | null;
@@ -24,23 +14,18 @@ export interface Voice extends VoiceMetadata {
   id: string;
   upstreamId: string;
   name: string;
-  models: (ModelIdentity & { evidence: string })[];
   published: boolean;
   hasPreview: boolean;
   hasSample: boolean;
   updatedAt: string;
-  linkedCount: number;
-  unlinkedCount: number;
-  unlinkedReasons: { reason: string; count: number }[];
 }
 
 export interface VoiceLibrary {
   items: Voice[];
-  models: VoiceModel[];
 }
 
 export type VoiceInput = Pick<Voice, 'upstreamId' | 'name'> & Partial<VoiceMetadata>;
-export type VoicePatch = Partial<VoiceMetadata & Pick<Voice, 'name' | 'published' | 'models'>>;
+export type VoicePatch = Partial<VoiceMetadata & Pick<Voice, 'name' | 'published'>>;
 
 export interface VoiceReceipt {
   index: number;
@@ -58,8 +43,6 @@ export interface VoiceAudit {
 
 interface PreviewInput {
   mp3Base64: string;
-  playbackAuthorized: true;
-  generationAuthorized: boolean;
 }
 
 const voicePath = (id: string) => `/voice-library/${encodeURIComponent(id)}`;
@@ -71,8 +54,17 @@ export const voiceLibraryApi = {
     adminRequest<Voice>('/voice-library', { method: 'POST', body: JSON.stringify(input) }),
 
   // Preserve bad rows and their indices so the server can issue per-item receipts.
-  importJson: (body: string) =>
-    adminRequest<{ items: VoiceReceipt[] }>('/voice-library/import', { method: 'POST', body }),
+  importJson: (items: unknown[], published: boolean) =>
+    adminRequest<{ items: VoiceReceipt[] }>('/voice-library/import', {
+      method: 'POST',
+      body: JSON.stringify({ items, published }),
+    }),
+
+  batch: (ids: string[], published: boolean) =>
+    adminRequest<{ updated: number }>('/voice-library/batch', {
+      method: 'POST',
+      body: JSON.stringify({ ids, published }),
+    }),
 
   update: (id: string, patch: VoicePatch) =>
     adminRequest<Voice>(voicePath(id), { method: 'PATCH', body: JSON.stringify(patch) }),

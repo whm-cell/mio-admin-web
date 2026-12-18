@@ -18,8 +18,6 @@ export const CODE_LABELS: Record<string, string> = {
   ADMIN_INPUT_INVALID: '输入参数格式不符合要求',
   VOICE_ALREADY_EXISTS: '该上游 ID 已存在，已有资料未改动。',
   VOICE_NOT_FOUND: '未找到此音色，请刷新音色库。',
-  VOICE_MODEL_REQUIRED: '已上架的音色至少要保留一个核验过的适配型号。请先下架再解除全部适配。',
-  VOICE_MODEL_UNAVAILABLE: '所选型号已停用、隐藏、删除或重建，请刷新音色库并重新核验适配。',
   VOICE_PREVIEW_NOT_FOUND: '暂无可播放的试听，请刷新音色库。',
   MODEL_ALREADY_EXISTS: '该模型 ID 已存在于平台模型主表中',
   MODEL_NOT_FOUND: '未在平台模型主表中找到目标模型',

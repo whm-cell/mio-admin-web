@@ -2,32 +2,31 @@ import { FileUp, Play, Plus, RefreshCw, Search } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ApiClientError } from '../api';
 import { voiceLibraryApi } from '../voiceLibrary';
-import type { Voice, VoiceLibrary, VoiceModel } from '../voiceLibrary';
+import type { Voice, VoiceLibrary } from '../voiceLibrary';
 import { catalogErrorMessage } from './CreateModelModal';
-import { VoiceAuditDialog, VoicePublishDialog } from './VoiceAuditDialog';
+import { VoiceAuditDialog } from './VoiceAuditDialog';
 import { voiceButton, voiceField, voicePrimary } from './VoiceDialog';
 import { VoiceEditor } from './VoiceEditor';
 import { VoiceImportDialog } from './VoiceImportDialog';
 import { VoicePlayer, VoiceUploadDialog } from './VoicePreview';
 
-type Action = 'edit' | 'publish' | 'preview' | 'upload' | 'audit';
+type Action = 'edit' | 'preview' | 'upload' | 'audit';
 type Modal = 'create' | 'import' | { action: Action; voice: Voice };
 const pageSize = 25;
 const rowAction =
   'cursor-pointer rounded py-1 font-medium text-indigo-600 hover:text-indigo-800 disabled:cursor-default disabled:text-slate-400';
 
-function modelLabel(model: VoiceModel) {
-  const name = model.name && model.name !== model.modelId ? `${model.name} · ` : '';
-  return `${name}${model.modelId}${model.enabled ? '' : '（已停用）'}`;
-}
-
 function VoiceTable({
   items,
-  models,
+  selected,
+  toggle,
+  publish,
   open,
 }: {
   items: Voice[];
-  models: Map<string, VoiceModel>;
+  selected: Set<string>;
+  toggle: (id: string) => void;
+  publish: (voice: Voice) => void;
   open: (action: Action, voice: Voice) => void;
 }) {
   return (
@@ -35,11 +34,14 @@ function VoiceTable({
       <table className="w-full min-w-[52rem] table-fixed text-left text-xs text-slate-700">
         <thead className="border-y border-slate-200 bg-slate-50 text-slate-500">
           <tr>
-            <th scope="col" className="px-4 py-3 font-medium">
+            <th scope="col" className="w-10">
+              <span className="sr-only">选择</span>
+            </th>
+            <th scope="col" className="px-3 py-3 font-medium">
               音色 / 上游 ID
             </th>
             <th scope="col" className="px-3 py-3 font-medium">
-              适用型号
+              语言 / 性别 / 年龄
             </th>
             <th scope="col" className="w-28 px-3 py-3 font-medium">
               试听与样本
@@ -54,8 +56,20 @@ function VoiceTable({
         </thead>
         <tbody className="divide-y divide-slate-100">
           {items.map((voice) => (
-            <tr key={voice.id} className="hover:bg-slate-50/70">
-              <th scope="row" className="px-4 py-3 font-normal">
+            <tr
+              key={voice.id}
+              className={selected.has(voice.id) ? 'bg-indigo-50/60' : 'hover:bg-slate-50/70'}
+            >
+              <td className="pl-4">
+                <input
+                  type="checkbox"
+                  aria-label={`选择 ${voice.name}（${voice.upstreamId}）`}
+                  className="size-3.5 cursor-pointer accent-indigo-600"
+                  checked={selected.has(voice.id)}
+                  onChange={() => toggle(voice.id)}
+                />
+              </td>
+              <th scope="row" className="px-3 py-3 font-normal">
                 <div className="truncate font-semibold text-slate-900" title={voice.name}>
                   {voice.name}
                 </div>
@@ -66,26 +80,8 @@ function VoiceTable({
                   {voice.upstreamId}
                 </code>
               </th>
-              <td className="px-3 py-3">
-                {voice.models.length ? (
-                  <div className="flex flex-wrap gap-1">
-                    {voice.models.map(({ modelId, catalogModelKey }) => {
-                      const model = models.get(catalogModelKey);
-                      return (
-                        <span
-                          key={catalogModelKey}
-                          title={model ? modelLabel(model) : `${modelId}（不在当前型号列表）`}
-                          className={`max-w-full truncate rounded px-1.5 py-0.5 font-mono text-[11px] ${model?.enabled ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-800'}`}
-                        >
-                          {modelId}
-                          {!model?.enabled && ' · 已停用'}
-                        </span>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <span className="text-slate-400">待核验</span>
-                )}
+              <td className="px-3 py-3 break-words text-slate-600">
+                {[voice.language, voice.gender, voice.age].filter(Boolean).join(' · ') || '—'}
               </td>
               <td className="px-3 py-2">
                 <button
@@ -107,16 +103,6 @@ function VoiceTable({
                 >
                   {voice.published ? '已上架' : '未上架'}
                 </span>
-                {voice.unlinkedCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => open('audit', voice)}
-                    className="mt-1 block cursor-pointer text-[11px] text-amber-800 hover:underline"
-                    title="查看未关联原因"
-                  >
-                    未关联 {voice.unlinkedCount} 条
-                  </button>
-                )}
               </td>
               <td className="px-4 py-3">
                 <div className="flex items-center gap-3 whitespace-nowrap">
@@ -126,17 +112,7 @@ function VoiceTable({
                   <button type="button" className={rowAction} onClick={() => open('upload', voice)}>
                     {voice.hasPreview ? '替换试听' : '上传试听'}
                   </button>
-                  <button
-                    type="button"
-                    className={rowAction}
-                    onClick={() => open('publish', voice)}
-                    disabled={!voice.published && !voice.models.length}
-                    title={
-                      !voice.published && !voice.models.length
-                        ? '请先在编辑中核验适配型号'
-                        : undefined
-                    }
-                  >
+                  <button type="button" className={rowAction} onClick={() => publish(voice)}>
                     {voice.published ? '下架' : '上架'}
                   </button>
                   <button type="button" className={rowAction} onClick={() => open('audit', voice)}>
@@ -155,39 +131,49 @@ function VoiceTable({
 interface Filters {
   search: string;
   status: string;
-  model: string;
 }
 
-const emptyFilters = { search: '', status: '', model: '' };
+const emptyFilters = { search: '', status: '' };
 
 function VoiceDirectory({
   library,
   open,
+  onPublish,
 }: {
   library: VoiceLibrary;
   open: (modal: Modal) => void;
+  onPublish: (target: Voice | Set<string>, published: boolean) => Promise<boolean>;
 }) {
   const [filters, setFilters] = useState<Filters>(emptyFilters);
   const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState(new Set<string>());
   function filter(next: Partial<Filters>) {
+    setSelected(new Set());
     setFilters({ ...filters, ...next });
     setPage(1);
   }
 
-  const models = new Map(library.models.map((model) => [model.catalogModelKey, model]));
-  const query = filters.search.trim().toLowerCase();
+  const query = filters.search.trim();
+  const nameQuery = query.toLowerCase();
   const matches = library.items.filter(
     (voice) =>
       (!filters.status || voice.published === (filters.status === 'published')) &&
-      (!filters.model ||
-        voice.models.some(({ catalogModelKey }) => catalogModelKey === filters.model)) &&
-      (!query ||
-        voice.name.toLowerCase().includes(query) ||
-        voice.upstreamId.toLowerCase().includes(query)),
+      (!query || voice.name.toLowerCase().includes(nameQuery) || voice.upstreamId.includes(query)),
   );
   const pages = Math.max(1, Math.ceil(matches.length / pageSize));
   const current = Math.min(page, pages);
   const items = matches.slice((current - 1) * pageSize, current * pageSize);
+
+  function toggle(id: string) {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    setSelected(next);
+  }
+
+  async function publish(target: Voice | Set<string>, published: boolean) {
+    if (await onPublish(target, published)) setSelected(new Set());
+  }
 
   return (
     <section aria-label="官方音色列表" className="rounded-xl border border-slate-200 bg-white">
@@ -207,19 +193,6 @@ function VoiceDirectory({
           />
         </label>
         <select
-          className={`${voiceField} max-w-full sm:max-w-72`}
-          aria-label="适用型号"
-          value={filters.model}
-          onChange={(event) => filter({ model: event.target.value })}
-        >
-          <option value="">全部型号</option>
-          {library.models.map((model) => (
-            <option key={model.catalogModelKey} value={model.catalogModelKey}>
-              {modelLabel(model)}
-            </option>
-          ))}
-        </select>
-        <select
           className={voiceField}
           aria-label="上架状态"
           value={filters.status}
@@ -234,11 +207,62 @@ function VoiceDirectory({
         </span>
       </div>
       {items.length ? (
-        <VoiceTable
-          items={items}
-          models={models}
-          open={(action, voice) => open({ action, voice })}
-        />
+        <>
+          <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 bg-slate-50/60 px-4 py-2">
+            <label className="flex cursor-pointer items-center gap-2 font-medium">
+              <input
+                type="checkbox"
+                aria-label="全选筛选结果"
+                className="size-3.5 cursor-pointer accent-indigo-600"
+                checked={selected.size === matches.length}
+                ref={(input) => {
+                  if (input)
+                    input.indeterminate = selected.size > 0 && selected.size < matches.length;
+                }}
+                onChange={(event) =>
+                  setSelected(new Set(event.target.checked ? matches.map((v) => v.id) : []))
+                }
+              />
+              全选筛选结果（{matches.length} 条）
+            </label>
+            <span className="tabular-nums text-slate-500" role="status">
+              已选 {selected.size} 条
+            </span>
+            {selected.size > 0 && (
+              <button type="button" className={rowAction} onClick={() => setSelected(new Set())}>
+                清空选择
+              </button>
+            )}
+            <div className="ml-auto flex gap-2">
+              <button
+                type="button"
+                className={voiceButton}
+                disabled={!selected.size}
+                onClick={() => publish(selected, true)}
+              >
+                批量上架
+              </button>
+              <button
+                type="button"
+                className={voiceButton}
+                disabled={!selected.size}
+                onClick={() => publish(selected, false)}
+              >
+                批量下架
+              </button>
+            </div>
+          </div>
+          <VoiceTable
+            items={items}
+            selected={selected}
+            toggle={toggle}
+            publish={(voice) => publish(voice, !voice.published)}
+            open={(action, voice) => {
+              if (action === 'edit') setSelected(new Set());
+              open({ action, voice });
+            }}
+          />
+        </>
       ) : (
         <div className="border-t border-slate-100 py-12 text-center text-slate-500">
           {library.items.length ? (
@@ -290,6 +314,7 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [modal, setModal] = useState<Modal | null>(null);
+  const [publishing, setPublishing] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -328,7 +353,40 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
     setModal(null);
   }
 
+  async function publish(target: Voice | Set<string>, published: boolean) {
+    if (publishing) return false;
+    setPublishing(true);
+    setError('');
+    setNotice('');
+    try {
+      const action = published ? '上架' : '下架';
+      if (target instanceof Set) {
+        const { updated } = await voiceLibraryApi.batch([...target], published);
+        setLibrary(
+          (current) =>
+            current && {
+              items: current.items.map((voice) =>
+                target.has(voice.id) ? { ...voice, published } : voice,
+              ),
+            },
+        );
+        setNotice(`已${action} ${updated} 条音色。`);
+      } else {
+        const saved = await voiceLibraryApi.update(target.id, { published });
+        onSaved(saved, `「${saved.name}」已${action}。`);
+      }
+      return true;
+    } catch (err) {
+      if (err instanceof ApiClientError && err.status === 401) onSessionExpired();
+      setError(catalogErrorMessage(err, '未收到操作结果，请刷新音色库核对。'));
+      return false;
+    } finally {
+      setPublishing(false);
+    }
+  }
+
   function open(next: Modal) {
+    setError('');
     setNotice('');
     setModal(next);
   }
@@ -341,17 +399,24 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-base font-semibold text-slate-900">音色库</h1>
-          <p className="mt-1 text-slate-500">管理平台共享的官方音色，按文字转语音型号核验适配。</p>
+          <p className="mt-1 text-slate-500">
+            上架的音色适用于用户可用的所有 MiniMax 文字转语音型号。
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <button type="button" className={voiceButton} disabled={loading} onClick={refresh}>
+          <button
+            type="button"
+            className={voiceButton}
+            disabled={loading || publishing}
+            onClick={refresh}
+          >
             <RefreshCw className={`size-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
             刷新
           </button>
           <button
             type="button"
             className={voiceButton}
-            disabled={!library}
+            disabled={!library || publishing}
             onClick={() => open('import')}
           >
             <FileUp className="size-3.5" aria-hidden="true" />
@@ -360,7 +425,7 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
           <button
             type="button"
             className={voicePrimary}
-            disabled={!library}
+            disabled={!library || publishing}
             onClick={() => open('create')}
           >
             <Plus className="size-3.5" aria-hidden="true" />
@@ -383,23 +448,23 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
           正在加载音色库…
         </p>
       )}
-      {library && <VoiceDirectory key={library.items.length} library={library} open={open} />}
+      {library && (
+        <fieldset
+          className="min-w-0 disabled:opacity-70"
+          disabled={publishing}
+          aria-busy={publishing}
+        >
+          <VoiceDirectory
+            key={library.items.length}
+            library={library}
+            open={open}
+            onPublish={publish}
+          />
+        </fieldset>
+      )}
       {modal === 'import' && <VoiceImportDialog {...actions} onImported={refresh} />}
       {library && (modal === 'create' || selected?.action === 'edit') && (
-        <VoiceEditor
-          {...actions}
-          voice={selected?.voice ?? null}
-          models={library.models}
-          onSaved={onSaved}
-        />
-      )}
-      {library && selected?.action === 'publish' && (
-        <VoicePublishDialog
-          {...actions}
-          voice={selected.voice}
-          models={library.models}
-          onSaved={onSaved}
-        />
+        <VoiceEditor {...actions} voice={selected?.voice ?? null} onSaved={onSaved} />
       )}
       {selected?.action === 'preview' && <VoicePlayer {...actions} voice={selected.voice} />}
       {selected?.action === 'upload' && (

@@ -74,8 +74,6 @@ function mp3Base64(file: File) {
 
 export function VoiceUploadDialog({ voice, onSaved, ...actions }: VoiceActionProps) {
   const [file, setFile] = useState<File | null>(null);
-  const [playback, setPlayback] = useState(false);
-  const [generation, setGeneration] = useState(false);
   const issue =
     file && (!file.size || file.size > 5 * 1024 * 1024)
       ? '请选择非空且不超过 5 MiB 的文件。'
@@ -84,11 +82,9 @@ export function VoiceUploadDialog({ voice, onSaved, ...actions }: VoiceActionPro
         : '';
 
   async function upload() {
-    if (!file || !playback || issue) return;
+    if (!file || issue) return;
     const updated = await voiceLibraryApi.uploadPreview(voice.id, {
       mp3Base64: await mp3Base64(file),
-      playbackAuthorized: playback,
-      generationAuthorized: generation,
     });
     onSaved(
       updated,
@@ -103,61 +99,23 @@ export function VoiceUploadDialog({ voice, onSaved, ...actions }: VoiceActionPro
       title={voice.hasPreview ? '替换试听' : '上传试听'}
       submit={{
         label: voice.hasPreview ? '确认替换' : '确认上传',
-        disabled: !file || !!issue || !playback,
+        disabled: !file || !!issue,
         run: upload,
       }}
     >
       <p className="leading-relaxed">
-        请上传 5 分钟内、不超过 5 MiB 的官方 MP3。获生成授权后，2–5
-        秒的录音可直接用作漫剧短样本，更长的录音会截短。录音不足 2 秒时仅提供试听。
+        请上传 5 分钟内、不超过 5 MiB 的 MP3。录音满 2 秒将自动用作漫剧短样本，超过 5 秒时自动截短。
       </p>
       <input
         type="file"
         accept=".mp3,audio/mpeg"
         aria-label="选择试听 MP3 文件"
         className="w-full text-slate-600 file:mr-3 file:cursor-pointer file:rounded-md file:border file:border-slate-300 file:px-3 file:py-2 file:font-medium"
-        onChange={(event) => {
-          setFile(event.target.files?.[0] ?? null);
-          setPlayback(false);
-          setGeneration(false);
-        }}
+        onChange={(event) => setFile(event.target.files?.[0] ?? null)}
       />
       {issue && (
         <p role="alert" className="text-rose-700">
           {issue}
-        </p>
-      )}
-      <div className="space-y-3 rounded-lg bg-slate-50 p-3">
-        <label className="flex items-start gap-2">
-          <input
-            type="checkbox"
-            aria-label="播放授权"
-            className="size-3.5 accent-indigo-600"
-            required
-            disabled={!file || !!issue}
-            checked={playback}
-            onChange={(event) => {
-              setPlayback(event.target.checked);
-              if (!event.target.checked) setGeneration(false);
-            }}
-          />
-          我确认此录音已获平台播放授权（必选）
-        </label>
-        <label className="flex items-start gap-2">
-          <input
-            type="checkbox"
-            aria-label="生成授权"
-            className="size-3.5 accent-indigo-600"
-            disabled={!playback}
-            checked={generation}
-            onChange={(event) => setGeneration(event.target.checked)}
-          />
-          我确认此录音另获生成参考授权，可作为漫剧短样本
-        </label>
-      </div>
-      {!generation && (
-        <p className="text-amber-800">
-          {voice.hasSample ? '替换后，原短样本将不再用于新生成。' : '仅授权播放时不提供生成样本。'}
         </p>
       )}
     </VoiceDialog>

@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ApiClientError } from '../api';
 import { voiceLibraryApi } from '../voiceLibrary';
-import type { Voice, VoiceAudit, VoiceModel } from '../voiceLibrary';
+import type { Voice, VoiceAudit } from '../voiceLibrary';
 import { catalogErrorMessage } from './CreateModelModal';
 import { VoiceDialog } from './VoiceDialog';
-import type { DialogActions, VoiceActionProps } from './VoiceDialog';
+import type { DialogActions } from './VoiceDialog';
 
 const actionLabels: Record<string, string> = {
   'voice.create': '新增音色',
@@ -13,73 +13,6 @@ const actionLabels: Record<string, string> = {
   'voice.unpublish': '下架音色',
   'voice.preview': '更新试听',
 };
-
-function LinkSummary({ voice }: { voice: Voice }) {
-  return (
-    <section className="space-y-1 rounded-lg bg-slate-50 p-3 text-slate-600">
-      <p>
-        存量引用 · 已关联 {voice.linkedCount} 条 · 未关联 {voice.unlinkedCount} 条
-      </p>
-      {voice.unlinkedCount > 0 &&
-        voice.unlinkedReasons.map(({ reason, count }) => (
-          <p key={reason} className="text-amber-800">
-            {reason}（{count} 条）
-          </p>
-        ))}
-    </section>
-  );
-}
-
-export function VoicePublishDialog({
-  voice,
-  models,
-  onSaved,
-  ...actions
-}: VoiceActionProps & { models: VoiceModel[] }) {
-  const label = voice.published ? '下架' : '上架';
-  const enabled = new Set(
-    models.filter((model) => model.enabled).map((model) => model.catalogModelKey),
-  );
-  const ready = voice.models.some(({ evidence }) => evidence.trim());
-
-  async function submit() {
-    const updated = await voiceLibraryApi.update(voice.id, { published: !voice.published });
-    onSaved(updated, `「${updated.name}」已${updated.published ? '上架' : '下架'}。`);
-  }
-
-  return (
-    <VoiceDialog
-      {...actions}
-      voice={voice}
-      title={`${label}音色`}
-      submit={{ label: `确认${label}`, disabled: !voice.published && !ready, run: submit }}
-    >
-      <p className="leading-relaxed">
-        {voice.published
-          ? '下架后，该音色将不能用于新的配音和短样本引用。已受理的配音任务和历史作品不受影响。'
-          : '用户只能在已核验且本人有权使用的型号上选择此音色。没有试听也可上架。'}
-      </p>
-      {!voice.published && (
-        <div className="space-y-2">
-          <h3 className="font-medium">适用型号与核验依据</h3>
-          {voice.models.map(({ modelId, catalogModelKey, evidence }) => (
-            <p key={catalogModelKey} className="break-all rounded-md border border-slate-200 p-2">
-              <code className="font-medium text-slate-900">{modelId}</code>
-              {!enabled.has(catalogModelKey) && (
-                <span className="ml-2 text-amber-800">当前不可用</span>
-              )}
-              <span className="mt-1 block whitespace-pre-wrap text-slate-600">{evidence}</span>
-            </p>
-          ))}
-          {!voice.models.some(({ catalogModelKey }) => enabled.has(catalogModelKey)) && (
-            <p className="text-amber-800">当前没有启用的适用型号，上架后也暂无用户可选用。</p>
-          )}
-        </div>
-      )}
-      <LinkSummary voice={voice} />
-    </VoiceDialog>
-  );
-}
 
 const auditLabels = {
   upstreamId: '上游 ID',
@@ -91,13 +24,10 @@ const auditLabels = {
   style: '风格',
   description: '描述',
   tags: '标签',
-  models: '型号与核验依据',
   published: '已上架',
   hasPreview: '有试听',
   hasSample: '有短样本',
   previewVersion: '试听版本',
-  playbackAuthorized: '播放授权',
-  generationAuthorized: '生成授权',
 };
 
 function auditValue(snapshot: unknown, key: string) {
@@ -105,16 +35,9 @@ function auditValue(snapshot: unknown, key: string) {
   const value = (snapshot as Record<string, unknown>)[key];
   if (typeof value === 'boolean') return value ? '是' : '否';
   if (typeof value === 'string') return value;
-  if (!Array.isArray(value)) return '';
-  if (key === 'tags') return value.filter((tag): tag is string => typeof tag === 'string');
-  if (key !== 'models') return '';
-  return value
-    .map((row) =>
-      row && typeof row.modelId === 'string' && typeof row.evidence === 'string'
-        ? row.modelId + ' · ' + row.evidence
-        : '',
-    )
-    .join('\n');
+  if (key === 'tags' && Array.isArray(value))
+    return value.filter((tag): tag is string => typeof tag === 'string');
+  return '';
 }
 
 function AuditValue({ value }: { value: string | string[] }) {
@@ -205,7 +128,6 @@ export function VoiceAuditDialog({
       onClose={onClose}
       onSessionExpired={onSessionExpired}
     >
-      <LinkSummary voice={voice} />
       {error && (
         <p role="alert" className="text-rose-700">
           {error}
