@@ -31,6 +31,20 @@ afterEach(() => {
 });
 
 describe('official voice HTTP API', () => {
+  it.each([true, false])(
+    'counts the published flag and UTF-8 bytes toward the request limit (%s)',
+    async (published) => {
+      const request = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ items: [] }));
+      vi.stubGlobal('fetch', request);
+      const text = '音';
+      const base = new TextEncoder().encode(JSON.stringify({ items: [text], published })).length;
+      const exact = text + 'x'.repeat(1024 * 1024 - base);
+      await api.importJson([exact], published);
+      await expect(api.importJson([exact + 'x'], published)).rejects.toThrow('1 MiB');
+      expect(request).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('uses the admin session, unchanged import rows, encoded IDs and authenticated audio', async () => {
     const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(voice));
     vi.stubGlobal('fetch', request);

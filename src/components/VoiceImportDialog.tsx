@@ -152,7 +152,7 @@ export function VoiceImportDialog({
       ) : (
         <>
           <p className="leading-relaxed">
-            选择包含 1–1000 条音色的 UTF-8 JSON 文件，最大 1 MiB。重复的上游 ID
+            选择包含 1–1000 条音色的 UTF-8 JSON 文件，含上架状态的请求最大 1 MiB。重复的上游 ID
             保留原资料和上架状态。
           </p>
           <div className="space-y-2 rounded-lg bg-slate-50 p-3">
