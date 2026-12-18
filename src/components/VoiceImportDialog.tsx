@@ -127,7 +127,13 @@ export function VoiceImportDialog({
   async function importFile() {
     if (!file) return;
     if (file.size > 1024 * 1024) throw new Error('JSON 文件不能超过 1 MiB。');
-    const json = await file.text();
+    const bytes = await file.arrayBuffer();
+    let json: string;
+    try {
+      json = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch {
+      throw new Error('文件不是有效的 UTF-8 编码，请以 UTF-8 重新保存后导入。');
+    }
     const rows = parseItems(json);
     const { items } = await voiceLibraryApi.importJson(json);
     setReport({ rows, results: items });
@@ -146,7 +152,7 @@ export function VoiceImportDialog({
       ) : (
         <>
           <p className="leading-relaxed">
-            选择包含 1–1000 条音色的 JSON 文件，最大 1 MiB。新增音色均未上架，重复的上游 ID
+            选择包含 1–1000 条音色的 UTF-8 JSON 文件，最大 1 MiB。新增音色均未上架，重复的上游 ID
             将保留原资料。
           </p>
           <div className="space-y-2 rounded-lg bg-slate-50 p-3">

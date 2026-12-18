@@ -37,7 +37,9 @@ export function VoicePublishDialog({
   ...actions
 }: VoiceActionProps & { models: VoiceModel[] }) {
   const label = voice.published ? '下架' : '上架';
-  const enabled = new Set(models.filter((model) => model.enabled).map((model) => model.modelId));
+  const enabled = new Set(
+    models.filter((model) => model.enabled).map((model) => model.catalogModelKey),
+  );
   const ready = voice.models.some(({ evidence }) => evidence.trim());
 
   async function submit() {
@@ -60,14 +62,16 @@ export function VoicePublishDialog({
       {!voice.published && (
         <div className="space-y-2">
           <h3 className="font-medium">适用型号与核验依据</h3>
-          {voice.models.map(({ modelId, evidence }) => (
-            <p key={modelId} className="break-all rounded-md border border-slate-200 p-2">
+          {voice.models.map(({ modelId, catalogModelKey, evidence }) => (
+            <p key={catalogModelKey} className="break-all rounded-md border border-slate-200 p-2">
               <code className="font-medium text-slate-900">{modelId}</code>
-              {!enabled.has(modelId) && <span className="ml-2 text-amber-800">当前不可用</span>}
+              {!enabled.has(catalogModelKey) && (
+                <span className="ml-2 text-amber-800">当前不可用</span>
+              )}
               <span className="mt-1 block whitespace-pre-wrap text-slate-600">{evidence}</span>
             </p>
           ))}
-          {!voice.models.some(({ modelId }) => enabled.has(modelId)) && (
+          {!voice.models.some(({ catalogModelKey }) => enabled.has(catalogModelKey)) && (
             <p className="text-amber-800">当前没有启用的适用型号，上架后也暂无用户可选用。</p>
           )}
         </div>
@@ -102,7 +106,7 @@ function auditValue(snapshot: unknown, key: string) {
   if (typeof value === 'boolean') return value ? '是' : '否';
   if (typeof value === 'string') return value;
   if (!Array.isArray(value)) return '';
-  if (key === 'tags') return value.filter((tag) => typeof tag === 'string').join('、');
+  if (key === 'tags') return value.filter((tag): tag is string => typeof tag === 'string');
   if (key !== 'models') return '';
   return value
     .map((row) =>
@@ -113,6 +117,20 @@ function auditValue(snapshot: unknown, key: string) {
     .join('\n');
 }
 
+function AuditValue({ value }: { value: string | string[] }) {
+  if (!Array.isArray(value)) return value || '—';
+  if (!value.length) return '—';
+  return (
+    <ul className="flex flex-wrap gap-1">
+      {value.map((tag, index) => (
+        <li key={index} className="rounded bg-slate-100 px-1.5 py-0.5">
+          {tag}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function AuditChanges({ before, after }: Pick<VoiceAudit, 'before' | 'after'>) {
   const fields = Object.entries(auditLabels)
     .map(([key, label]) => ({
@@ -120,7 +138,7 @@ function AuditChanges({ before, after }: Pick<VoiceAudit, 'before' | 'after'>) {
       previous: auditValue(before, key),
       next: auditValue(after, key),
     }))
-    .filter(({ previous, next }) => previous !== next);
+    .filter(({ previous, next }) => JSON.stringify(previous) !== JSON.stringify(next));
   if (!fields.length) return <p className="mt-2 text-slate-500">没有可显示的字段变化</p>;
   return (
     <table className="mt-3 w-full table-fixed text-left text-[11px]">
@@ -143,8 +161,12 @@ function AuditChanges({ before, after }: Pick<VoiceAudit, 'before' | 'after'>) {
             <th scope="row" className="p-2 font-medium">
               {label}
             </th>
-            <td className="p-2 text-slate-500">{previous || '—'}</td>
-            <td className="p-2">{next || '—'}</td>
+            <td className="p-2 text-slate-500">
+              <AuditValue value={previous} />
+            </td>
+            <td className="p-2">
+              <AuditValue value={next} />
+            </td>
           </tr>
         ))}
       </tbody>

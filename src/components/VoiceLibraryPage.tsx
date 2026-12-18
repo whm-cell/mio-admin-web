@@ -69,11 +69,11 @@ function VoiceTable({
               <td className="px-3 py-3">
                 {voice.models.length ? (
                   <div className="flex flex-wrap gap-1">
-                    {voice.models.map(({ modelId }) => {
-                      const model = models.get(modelId);
+                    {voice.models.map(({ modelId, catalogModelKey }) => {
+                      const model = models.get(catalogModelKey);
                       return (
                         <span
-                          key={modelId}
+                          key={catalogModelKey}
                           title={model ? modelLabel(model) : `${modelId}（不在当前型号列表）`}
                           className={`max-w-full truncate rounded px-1.5 py-0.5 font-mono text-[11px] ${model?.enabled ? 'bg-slate-100 text-slate-700' : 'bg-amber-50 text-amber-800'}`}
                         >
@@ -174,12 +174,13 @@ function VoiceDirectory({
     setPage(1);
   }
 
-  const models = new Map(library.models.map((model) => [model.modelId, model]));
+  const models = new Map(library.models.map((model) => [model.catalogModelKey, model]));
   const query = filters.search.trim().toLowerCase();
   const matches = library.items.filter(
     (voice) =>
       (!filters.status || voice.published === (filters.status === 'published')) &&
-      (!filters.model || voice.models.some(({ modelId }) => modelId === filters.model)) &&
+      (!filters.model ||
+        voice.models.some(({ catalogModelKey }) => catalogModelKey === filters.model)) &&
       (!query ||
         voice.name.toLowerCase().includes(query) ||
         voice.upstreamId.toLowerCase().includes(query)),
@@ -213,7 +214,7 @@ function VoiceDirectory({
         >
           <option value="">全部型号</option>
           {library.models.map((model) => (
-            <option key={model.modelId} value={model.modelId}>
+            <option key={model.catalogModelKey} value={model.catalogModelKey}>
               {modelLabel(model)}
             </option>
           ))}

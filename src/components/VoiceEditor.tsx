@@ -26,11 +26,18 @@ function ModelEvidence({
   selected: Voice['models'];
   onChange: (next: Voice['models']) => void;
 }) {
-  const assignments = new Map(selected.map(({ modelId, evidence }) => [modelId, evidence]));
-  const options = new Map(models.map((model) => [model.modelId, model]));
-  for (const { modelId } of selected) {
-    if (!options.has(modelId))
-      options.set(modelId, { modelId, name: '已移出型号列表', enabled: false });
+  const assignments = new Map(
+    selected.map(({ catalogModelKey, evidence }) => [catalogModelKey, evidence]),
+  );
+  const options = new Map(models.map((model) => [model.catalogModelKey, model]));
+  for (const { modelId, catalogModelKey } of selected) {
+    if (!options.has(catalogModelKey))
+      options.set(catalogModelKey, {
+        modelId,
+        catalogModelKey,
+        name: '已移出型号列表',
+        enabled: false,
+      });
   }
   return (
     <section className="space-y-2 border-t border-slate-200 pt-4">
@@ -39,11 +46,11 @@ function ModelEvidence({
         请逐一填写本音色在对应型号上的核验依据。仅验证型号本身不足以确认适配。
       </p>
       {!options.size && <p className="text-amber-700">暂无可关联的文字转语音型号。</p>}
-      {[...options.values()].map(({ modelId, name, enabled }) => {
-        const checked = assignments.has(modelId);
+      {[...options.values()].map(({ modelId, catalogModelKey, name, enabled }) => {
+        const checked = assignments.has(catalogModelKey);
         return (
           <div
-            key={modelId}
+            key={catalogModelKey}
             className={`space-y-2 rounded-lg border p-3 ${checked ? 'border-indigo-200 bg-indigo-50/40' : 'border-slate-200'}`}
           >
             <label className="flex items-start gap-2 break-all">
@@ -56,8 +63,8 @@ function ModelEvidence({
                 onChange={(event) =>
                   onChange(
                     event.target.checked
-                      ? [...selected, { modelId, evidence: '' }]
-                      : selected.filter((entry) => entry.modelId !== modelId),
+                      ? [...selected, { modelId, catalogModelKey, evidence: '' }]
+                      : selected.filter((entry) => entry.catalogModelKey !== catalogModelKey),
                   )
                 }
               />
@@ -79,11 +86,13 @@ function ModelEvidence({
                 className={`${voiceField} w-full`}
                 required
                 readOnly={!enabled}
-                value={assignments.get(modelId)}
+                value={assignments.get(catalogModelKey)}
                 onChange={(event) =>
                   onChange(
                     selected.map((entry) =>
-                      entry.modelId === modelId ? { modelId, evidence: event.target.value } : entry,
+                      entry.catalogModelKey === catalogModelKey
+                        ? { ...entry, evidence: event.target.value }
+                        : entry,
                     ),
                   )
                 }
@@ -124,12 +133,19 @@ export function VoiceEditor({ voice, models, onSaved, ...actions }: EditorProps)
   }
   if (tagText !== (voice?.tags.join('\n') ?? '')) patch.tags = tags;
   if (voice && selected !== voice.models) {
-    const next = selected.map(({ modelId, evidence }) => ({ modelId, evidence: evidence.trim() }));
+    // 依据只属于勾选时的目录记录。同名型号重建后不能把旧依据转给新记录。
+    const next = selected.map(({ modelId, catalogModelKey, evidence }) => ({
+      modelId,
+      catalogModelKey,
+      evidence: evidence.trim(),
+    }));
     if (
       next.length !== voice.models.length ||
       next.some(
         (item, i) =>
-          item.modelId !== voice.models[i].modelId || item.evidence !== voice.models[i].evidence,
+          item.catalogModelKey !== voice.models[i].catalogModelKey ||
+          item.modelId !== voice.models[i].modelId ||
+          item.evidence !== voice.models[i].evidence,
       )
     )
       patch.models = next;

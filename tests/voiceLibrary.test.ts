@@ -1,17 +1,20 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { HookFrame, button, element, fire, textContent } from './componentHarness';
+import { HookFrame, allElements, button, element, fire, textContent } from './componentHarness';
 import { resolveInitialNav } from '../src/App';
 import { ApiClientError } from '../src/api';
 import { VoiceLibraryPage } from '../src/components/VoiceLibraryPage';
 import { voiceLibraryApi as api } from '../src/voiceLibrary';
 import type { Voice } from '../src/voiceLibrary';
 
+const keyA = '00000000-0000-4000-8000-000000000001';
+const keyB = '00000000-0000-4000-8000-000000000002';
+const keyC = '00000000-0000-4000-8000-000000000003';
 const models = [
-  { modelId: 'tts/a', name: '同名型号', enabled: true },
-  { modelId: 'tts/b', name: '同名型号', enabled: true },
-  { modelId: 'tts/c', name: '停用型号', enabled: false },
+  { modelId: 'tts/a', catalogModelKey: keyA, name: '同名型号', enabled: true },
+  { modelId: 'tts/b', catalogModelKey: keyB, name: '同名型号', enabled: true },
+  { modelId: 'tts/c', catalogModelKey: keyC, name: '停用型号', enabled: false },
 ];
 const voice: Voice = {
   id: 'v/1 ?',
@@ -24,7 +27,7 @@ const voice: Voice = {
   style: null,
   description: null,
   tags: ['新闻,播报'],
-  models: [{ modelId: 'tts/a', evidence: '甲证据' }],
+  models: [{ modelId: 'tts/a', catalogModelKey: keyA, evidence: '甲证据' }],
   published: false,
   hasPreview: false,
   hasSample: false,
@@ -45,7 +48,7 @@ describe('official voice HTTP API', () => {
     vi.stubGlobal('fetch', request);
     const input = { name: voice.name, upstreamId: voice.upstreamId };
     const json = JSON.stringify({ items: [input, null, input] }, null, 2);
-    const patch = { language: null, tags: [], published: true };
+    const patch = { language: null, tags: [], published: true, models: voice.models };
     const preview = {
       mp3Base64: 'SUQz',
       playbackAuthorized: true as const,
@@ -155,7 +158,7 @@ describe('voice directory and publications', () => {
       id: String(i),
       name: '英语',
       upstreamId: `other-${i}`,
-      models: [{ modelId: 'tts/b', evidence: '乙证据' }],
+      models: [{ modelId: 'tts/b', catalogModelKey: keyB, evidence: '乙证据' }],
       published: true,
     }));
     const ui = await setup([...others, voice]);
@@ -165,9 +168,9 @@ describe('voice directory and publications', () => {
     ui.change('搜索名称或上游 ID', ' news-a ');
     expect(ui.text()).toContain('共 1 条');
     ui.change('搜索名称或上游 ID', '新闻');
-    ui.change('适用型号', 'tts/b');
+    ui.change('适用型号', keyB);
     expect(ui.text()).toContain('未找到符合条件');
-    ui.change('适用型号', 'tts/a');
+    ui.change('适用型号', keyA);
     expect(ui.text()).toContain(voice.name);
     ui.change('上架状态', 'published');
     expect(ui.text()).toContain('共 0 条');
@@ -224,12 +227,51 @@ describe('voice directory and publications', () => {
     expect(update).toHaveBeenCalledExactlyOnceWith(voice.id, {
       name: '新名',
       language: null,
-      models: [...voice.models, { modelId: 'tts/b', evidence: '乙证据' }],
+      models: [...voice.models, { modelId: 'tts/b', catalogModelKey: keyB, evidence: '乙证据' }],
     });
   });
 
+  it('submits the loaded catalog key and asks for verification after a stale model conflict', async () => {
+    const ui = await setup();
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({ error: { code: 'VOICE_MODEL_UNAVAILABLE' } }, { status: 409 }),
+      );
+    vi.stubGlobal('fetch', request);
+    ui.click('编辑');
+    ui.change('核验依据 tts/a', '重新核验记录');
+    ui.submit();
+    await flush();
+    expect(request).toHaveBeenCalledOnce();
+    expect(JSON.parse(String(request.mock.calls[0][1]?.body))).toEqual({
+      models: [{ modelId: 'tts/a', catalogModelKey: keyA, evidence: '重新核验记录' }],
+    });
+    expect(ui.text()).toContain('刷新音色库并重新核验适配');
+    expect(ui.field('核验依据 tts/a').props.value).toBe('重新核验记录');
+    expect(ui.list).toHaveBeenCalledOnce();
+  });
+
+  it('never associates an old binding with a recreated model of the same name', async () => {
+    const removed = {
+      modelId: 'tts/a',
+      catalogModelKey: '00000000-0000-4000-8000-000000000004',
+      evidence: '旧版依据',
+    };
+    const ui = await setup([{ ...voice, models: [removed] }]);
+    ui.change('适用型号', keyA);
+    expect(ui.text()).toContain('共 0 条');
+    ui.click('清空筛选');
+    ui.click('编辑');
+    expect(ui.field('适配 tts/a').props.checked).toBe(false);
+    expect(ui.field('核验依据 tts/a').props.readOnly).toBe(true);
+    ui.change('适配 tts/a', true);
+    expect(ui.field('核验依据 tts/a').props.value).toBe('');
+    expect(button(ui.render(), '保存修改').props.disabled).toBe(true);
+  });
+
   it('preserves inactive bindings and prevents the last removal while published', async () => {
-    const inactive = { modelId: 'tts/c', evidence: '旧证据' };
+    const inactive = { modelId: 'tts/c', catalogModelKey: keyC, evidence: '旧证据' };
     const update = vi.spyOn(api, 'update').mockResolvedValue(voice);
     const ui = await setup([{ ...voice, published: true, models: [inactive] }]);
     ui.click('编辑');
@@ -246,7 +288,7 @@ describe('voice directory and publications', () => {
     ui.submit();
     await flush();
     expect(update).toHaveBeenCalledExactlyOnceWith(voice.id, {
-      models: [inactive, { modelId: 'tts/a', evidence: '核验新型号' }],
+      models: [inactive, { modelId: 'tts/a', catalogModelKey: keyA, evidence: '核验新型号' }],
     });
   });
 
@@ -330,6 +372,28 @@ describe('voice directory and publications', () => {
     expect(renderToStaticMarkup(ui.render())).toContain('&lt;script&gt;');
   });
 
+  it('shows a change from one punctuation-bearing tag to two tags without merging their display', async () => {
+    vi.spyOn(api, 'audit').mockResolvedValue({
+      items: [
+        {
+          action: 'voice.update',
+          actorName: '经办甲',
+          createdAt: voice.updatedAt,
+          before: { tags: ['新闻、播报'] },
+          after: { tags: ['新闻', '播报'] },
+        },
+      ],
+    });
+    const ui = await setup();
+    ui.click('变更记录');
+    ui.render();
+    await flush();
+    const tags = allElements(ui.render())
+      .filter((node) => node.type === 'li')
+      .map((node) => textContent(node.props.children));
+    expect(tags).toEqual(['新闻、播报', '新闻', '播报']);
+  });
+
   it('supports retry after a failed refresh and ends the session on a 401 mutation', async () => {
     const ui = await setup();
     ui.list.mockRejectedValueOnce(new Error('目录离线'));
@@ -409,6 +473,21 @@ describe('voice import and preview', () => {
       expect(send).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects malformed UTF-8 inside an immutable upstream ID before any import request', async () => {
+    const ui = await setup();
+    const send = vi.spyOn(api, 'importJson');
+    const malformed = new File(
+      ['{"items":[{"upstreamId":"speaker-', new Uint8Array([0xff]), '","name":"播报"}]}'],
+      'voices.json',
+    );
+    ui.click('批量导入');
+    ui.change('选择音色 JSON 文件', malformed);
+    ui.submit();
+    await flush();
+    expect(ui.text()).toContain('文件不是有效的 UTF-8 编码');
+    expect(send).not.toHaveBeenCalled();
+  });
 
   it('sends a complete 592-row catalog over the old 256 KiB cap in one request', async () => {
     const ui = await setup();

@@ -1,7 +1,11 @@
 import { adminRequest } from './api';
 
-export interface VoiceModel {
+interface ModelIdentity {
   modelId: string;
+  catalogModelKey: string;
+}
+
+export interface VoiceModel extends ModelIdentity {
   name: string;
   enabled: boolean;
 }
@@ -20,7 +24,7 @@ export interface Voice extends VoiceMetadata {
   id: string;
   upstreamId: string;
   name: string;
-  models: { modelId: string; evidence: string }[];
+  models: (ModelIdentity & { evidence: string })[];
   published: boolean;
   hasPreview: boolean;
   hasSample: boolean;
