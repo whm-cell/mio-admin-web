@@ -22,7 +22,6 @@ import type {
   AdminUserDetail,
   AdminUserItem,
   AdminUsersListResponse,
-  Category,
   CompleteOneLinkPayload,
   CompleteOneLinkResponse,
   ComputeExecutionDetailResponse,
@@ -41,8 +40,14 @@ import type {
   DramaSettings,
   DramaSettingsUpdate,
   GlobalSettingsResponse,
+  HomeExampleSlot,
+  HomeExampleJob,
+  HomeExamples,
+  HomeExampleCandidates,
+  HomeExampleInput,
   MaterialAuthSettings,
   MaterialAuthSettingsUpdate,
+  ModelMutationInput,
   ModelOriginSource,
   MonitoringData,
   MonitoringWindow,
@@ -53,6 +58,7 @@ import type {
   ProbeStatus,
   ProviderOperation,
   RegisterOneLinkSsoResponse,
+  RouteImportSummary,
   RouteRevisionRecord,
   RouteTemplateItem,
   RouteTemplateUiHints,
@@ -99,30 +105,6 @@ export function parseRouteJson(text: string): Record<string, unknown> & {
   const operation = PROVIDER_OPERATIONS.find((candidate) => candidate === fields.operation);
   if (!operation) throw new Error('路由 JSON 的 operation 无效');
   return { ...fields, operation };
-}
-
-interface ModelMutationInput {
-  rawModelId: string;
-  displayLabel?: string | null;
-  vendorLabel?: string | null;
-  category?: Category | null;
-  description?: string | null;
-  userVisible?: boolean;
-  callNotes?: string | null;
-}
-
-interface RouteImportSummary {
-  total: number;
-  inserted: number;
-  updated: number;
-  unchanged: number;
-  revisions: {
-    id: string;
-    rawModelId: string;
-    operation: ProviderOperation;
-    declarationVersion: number;
-    action: string;
-  }[];
 }
 
 async function request<T>(
@@ -175,6 +157,15 @@ async function request<T>(
 export { request as adminRequest };
 
 export const MODEL_SPECS_BATCH_LIMIT = 20;
+
+interface TemplateInput {
+  templateKey: string;
+  label: string;
+  description?: string;
+  sortOrder?: number;
+  routeTemplate: Record<string, unknown>;
+  uiHints?: RouteTemplateUiHints;
+}
 
 export interface AnnouncementInput {
   title: string;
@@ -239,6 +230,41 @@ export const adminApi = {
       `/users/${encodeURIComponent(userId)}/enable`,
       { method: 'POST', body: JSON.stringify({}) },
     ),
+
+  getHomeExamples: () => request<HomeExamples>('/home-examples'),
+
+  listExampleCandidates: (
+    userId: string,
+    {
+      kind,
+      q,
+      cursor,
+      limit,
+    }: { kind: HomeExampleSlot; q?: string; cursor?: string; limit?: number },
+  ) => {
+    const params = new URLSearchParams({ kind });
+    if (q?.trim()) params.set('q', q.trim());
+    if (cursor !== undefined) params.set('cursor', cursor);
+    if (limit !== undefined) params.set('limit', String(limit));
+    return request<HomeExampleCandidates>(
+      `/users/${encodeURIComponent(userId)}/example-candidates?${params}`,
+    );
+  },
+
+  publishHomeExample: (slot: HomeExampleSlot, input: HomeExampleInput) =>
+    request<{ jobId: string; slot: HomeExampleSlot; status: 'pending' }>(`/home-examples/${slot}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    }),
+
+  getHomeExampleJob: (jobId: string) =>
+    request<HomeExampleJob>(`/home-examples/jobs/${encodeURIComponent(jobId)}`),
+
+  clearHomeExample: (slot: HomeExampleSlot, expectedRevision: number) =>
+    request<{ slot: HomeExampleSlot; cleared: true; revision: number }>(`/home-examples/${slot}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ expectedRevision }),
+    }),
 
   listAnnouncements: (page = 1, pageSize = 10) =>
     request<AdminAnnouncementsListResponse>(`/announcements?page=${page}&pageSize=${pageSize}`),
@@ -492,28 +518,13 @@ export const adminApi = {
 
   listTemplates: () => request<TemplatesListResponse>('/templates'),
 
-  createTemplate: (payload: {
-    templateKey: string;
-    label: string;
-    description?: string;
-    sortOrder?: number;
-    routeTemplate: Record<string, unknown>;
-    uiHints?: RouteTemplateUiHints;
-  }) =>
+  createTemplate: (payload: TemplateInput) =>
     request<{ template: RouteTemplateItem }>('/templates', {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
 
-  updateTemplate: (payload: {
-    id: string;
-    templateKey: string;
-    label: string;
-    description?: string;
-    sortOrder?: number;
-    routeTemplate: Record<string, unknown>;
-    uiHints?: RouteTemplateUiHints;
-  }) =>
+  updateTemplate: (payload: TemplateInput & { id: string }) =>
     request<{ template: RouteTemplateItem }>('/templates', {
       method: 'PUT',
       body: JSON.stringify(payload),

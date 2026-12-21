@@ -1,4 +1,13 @@
 export const CODE_LABELS: Record<string, string> = {
+  PROJECT_NOT_FOUND: '找不到项目或发布任务，请刷新后重新选择',
+  PROJECT_ARCHIVED: '项目已归档，请重新选择',
+  HOME_EXAMPLE_NOT_CONFIGURED: '该示例已取消，请刷新后重试',
+  HOME_EXAMPLE_REVISION_CONFLICT: '示例已被其他管理员修改，请刷新后重试',
+  HOME_EXAMPLE_PUBLISH_IN_PROGRESS: '该示例正在发布，请稍后查看',
+  HOME_EXAMPLE_COPY_FAILED: '复制项目失败，请检查项目素材后重试',
+  HOME_EXAMPLE_INTERRUPTED: '发布已中断，请重新指定项目',
+  MATERIAL_NOT_FOUND: '找不到可复制的素材文件，请检查来源项目',
+  VOICE_UNAVAILABLE: '音色服务暂不可用，请稍后重试',
   USER_NOT_FOUND: '用户不存在',
   ACCOUNT_DELETED: '该账号已注销，无法修改或恢复',
   ACCOUNT_DISABLED: '该账号已禁用，无法继续操作',

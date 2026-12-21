@@ -36,11 +36,17 @@
   ],
   "foundationFiles": [
     "src/types.ts",
+    "src/computeTypes.ts",
     "src/api.ts",
     "src/savedCredentials.ts",
     "src/voiceLibrary.ts"
   ],
-  "uiRoots": ["src/App.tsx", "src/components/"],
+  "uiRoots": [
+    "src/App.tsx",
+    "src/components/HomeExamplesPage.tsx",
+    "src/components/HomeExamplePickerModal.tsx",
+    "src/components/"
+  ],
   "capabilityAdapters": {
     "fetch": ["src/api.ts"],
     "storage": ["src/savedCredentials.ts"]

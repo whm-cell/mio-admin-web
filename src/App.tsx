@@ -6,6 +6,7 @@ import {
   CloudDownload,
   Cpu,
   History,
+  PanelsTopLeft,
   KeyRound,
   LogOut,
   PlusSquare,
@@ -24,6 +25,7 @@ import { AccountSettingsPage } from './components/AccountSettingsPage';
 import { ComputeWorkersPage } from './components/ComputeWorkersPage';
 import { DynamicModelsPage } from './components/DynamicModelsPage';
 import { GlobalSettingsPage } from './components/GlobalSettingsPage';
+import { HomeExamplesPage } from './components/HomeExamplesPage';
 import { LoginPage } from './components/LoginPage';
 import { ManualModelsPage } from './components/ManualModelsPage';
 import { MonitoringPage } from './components/MonitoringPage';
@@ -42,6 +44,7 @@ export type NavKey =
   | ModelNavKey
   | 'users'
   | 'announcements'
+  | 'home-examples'
   | 'monitoring'
   | 'workers'
   | 'revisions'
@@ -76,6 +79,7 @@ const NAV_GROUPS: readonly NavGroup[] = [
     items: [
       { key: 'users', label: '人员管理', icon: Users },
       { key: 'announcements', label: '系统通知', icon: Bell },
+      { key: 'home-examples', label: '首页示例', icon: PanelsTopLeft },
     ],
   },
   {
@@ -314,6 +318,9 @@ export default function App() {
           )}
           {activeNav === 'announcements' && (
             <AnnouncementsPage onSessionExpired={() => setAdmin(null)} />
+          )}
+          {activeNav === 'home-examples' && (
+            <HomeExamplesPage onSessionExpired={() => setAdmin(null)} />
           )}
           {activeNav === 'settings' && (
             <GlobalSettingsPage onOpenRevisions={() => handleSelectNav('revisions')} />
