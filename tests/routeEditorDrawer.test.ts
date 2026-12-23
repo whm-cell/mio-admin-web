@@ -509,6 +509,13 @@ describe('single-route autofill', () => {
   const respond = (item: ModelAutofillItem) =>
     Response.json({ fetchedAt: timestamp, items: [item] });
   const mount = () => drawer({ ...model, category: 'chat', chatRoute });
+  function checkbox(ui: ReturnType<typeof drawer>, label: string) {
+    return element(
+      ui.view(),
+      (node) => node.props.type === 'checkbox' && node.props['aria-label'] === label,
+    );
+  }
+
   it('fills OneLink limits and document formats in one request and requires manual publish', async () => {
     const ui = mount();
     ui.fetchMock.mockResolvedValueOnce(respond(success));
@@ -521,7 +528,7 @@ describe('single-route autofill', () => {
     expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(false);
     expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(true);
     expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(8_000);
-    expect(textContent(ui.view())).toContain('预写入预览 · 共 3 项变更（尚未写入草稿）');
+    expect(textContent(ui.view())).toContain('预写入预览 · 已选 3 / 3 项变更（尚未写入草稿）');
     const table = element(ui.view(), (node) => node.type === 'table');
     expect(
       allElements(table)
@@ -533,7 +540,7 @@ describe('single-route autofill', () => {
       '最大输出 Token未设置8,000OneLink',
       '输入图片JPG / WebPPNG官方文档',
     ]);
-    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    fire(button(ui.view(), '确认写入草稿（3 项）'), 'onClick');
     expect(textContent(ui.view())).toContain('已写入 3 项变更，请核对后发布');
     expect(textContent(ui.view())).not.toContain('预写入预览');
     expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(true);
@@ -578,6 +585,50 @@ describe('single-route autofill', () => {
     });
   });
 
+  it('clears, selects all and writes a subset, offering the skipped changes again on the next pull', async () => {
+    const ui = mount();
+    ui.fetchMock.mockResolvedValueOnce(respond(success)).mockResolvedValueOnce(respond(success));
+    const all = () => checkbox(ui, '全选预写入变更');
+    const pull = () => fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    pull();
+    await vi.waitFor(() => expect(all().props.checked).toBe(true));
+    fire(all(), 'onChange', { target: { checked: false } });
+    expect(textContent(ui.view())).toContain('已选 0 / 3 项变更');
+    expect(all().props.checked).toBe(false);
+    const confirm = button(ui.view(), '确认写入草稿（0 项）');
+    expect(confirm.props.disabled).toBe(true);
+    fire(confirm, 'onClick');
+    expect(textContent(ui.view())).toContain('已选 0 / 3 项变更');
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(8_000);
+    fire(all(), 'onChange', { target: { checked: true } });
+    expect(textContent(ui.view())).toContain('已选 3 / 3 项变更');
+    fire(checkbox(ui, '写入 最大输出 Token'), 'onChange', { target: { checked: false } });
+    fire(checkbox(ui, '写入 输入图片'), 'onChange', { target: { checked: false } });
+    expect(textContent(ui.view())).toContain('已选 1 / 3 项变更');
+    const header = all();
+    expect(header.props.checked).toBe(false);
+    const setRef = header.props.ref as (el: { indeterminate: boolean } | null) => void;
+    const control = { indeterminate: false };
+    setRef(control);
+    expect(control.indeterminate).toBe(true);
+    setRef(null);
+    fire(button(ui.view(), '确认写入草稿（1 项）'), 'onClick');
+    expect(textContent(ui.view())).toContain('已写入 1 项变更（跳过 2 项），请核对后发布');
+    expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(32_000);
+    expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(false);
+    pull();
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('已选 2 / 2 项变更'));
+    const table = element(ui.view(), (node) => node.props['aria-label'] === '预写入变更');
+    expect(textContent(table)).not.toContain('上下文窗口');
+    expect(textContent(table)).toContain('最大输出 Token未设置8,000OneLink');
+    expect(textContent(table)).toContain('输入图片JPG / WebPPNG官方文档');
+    expect(all().props.checked).toBe(true);
+    expect(ui.requests().map(({ path }) => path)).toEqual([
+      '/api/v1/admin/models/autofill',
+      '/api/v1/admin/models/autofill',
+    ]);
+  });
+
   it('previews only the changed resolution list, cancels without writing, then confirms and prepares a draft without 4k', async () => {
     const operation = 'video.generate';
     const rawModelId = 'doubao-seedance-2-5-260628';
@@ -616,7 +667,7 @@ describe('single-route autofill', () => {
     ).toBe(false);
     pull();
     await vi.waitFor(() =>
-      expect(textContent(ui.view())).toContain('预写入预览 · 共 1 项变更（尚未写入草稿）'),
+      expect(textContent(ui.view())).toContain('预写入预览 · 已选 1 / 1 项变更（尚未写入草稿）'),
     );
     expect(resolutionField().props.value).toBe('480p, 720p, 1080p, 4k');
     const table = element(ui.view(), (node) => node.type === 'table');
@@ -631,7 +682,7 @@ describe('single-route autofill', () => {
     expect(
       allElements(table)
         .filter((node) => node.type === 'td')
-        .slice(0, 2)
+        .slice(1, 3)
         .map((node) => node.props.title),
     ).toEqual(['480p / 720p / 1080p / 4k', '480p / 720p / 1080p']);
     const warning = element(
@@ -657,7 +708,7 @@ describe('single-route autofill', () => {
     fire(button(ui.view(), '表单'), 'onClick');
     pull();
     await vi.waitFor(() => expect(textContent(ui.view())).toContain('预写入预览'));
-    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    fire(button(ui.view(), '确认写入草稿（1 项）'), 'onClick');
     expect(resolutionField().props.value).toBe('480p, 720p, 1080p');
     expect(textContent(ui.view())).toContain('已写入 1 项变更，请核对后发布');
     expect(textContent(ui.view())).not.toContain('预写入预览');
@@ -694,6 +745,8 @@ describe('single-route autofill', () => {
       fire(templateButton(ui.view(), tpl), 'onClick');
       fire(button(ui.view(), '一键回填官方配置'), 'onClick');
       await vi.waitFor(() => expect(textContent(ui.view())).toContain('预写入预览'));
+      fire(checkbox(ui, '写入 输入图片'), 'onChange', { target: { checked: false } });
+      expect(textContent(ui.view())).toContain('已选 2 / 3 项变更');
       if (change === 'edit') {
         fire(numberInput(ui.view(), '上下文窗口（可选）'), 'onChange', {
           target: { value: '96000' },
@@ -743,14 +796,23 @@ describe('single-route autofill', () => {
     );
     fire(templateButton(ui.view(), tpl), 'onClick');
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
-    await vi.waitFor(() => expect(textContent(ui.view())).toContain('9 图 / 0 视频 / 3 音频'));
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('已选 7 / 7 项变更'));
     const table = element(ui.view(), (node) => node.props['aria-label'] === '预写入变更');
     expect(
       allElements(table)
         .filter((node) => node.type === 'tr')
         .map(textContent),
-    ).toContain('输入视频MOV已关闭官方文档');
-    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    ).toEqual([
+      '字段当前草稿预写入来源',
+      '视频清晰度未设置720p / 1080pOneLink',
+      '参考图上限29官方文档',
+      '参考视频上限1 · 格式 MOV0（清除视频格式）官方文档',
+      '参考音频上限03官方文档',
+      '媒体总输入上限49官方文档',
+      '输入图片JPGPNG官方文档',
+      '输入音频未设置MP3官方文档',
+    ]);
+    fire(button(ui.view(), '确认写入草稿（7 项）'), 'onClick');
     fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
     expect(JSON.parse(snapshots(ui.view()).at(-1)!)).toMatchObject({
       paramSpec: {
@@ -782,6 +844,65 @@ describe('single-route autofill', () => {
         },
       },
     ]);
+  });
+
+  it('updates the linked video total as limits are selected and only writes the effective selection', async () => {
+    const operation = 'video.generate';
+    const parameters = {
+      maxInputs: 2,
+      maxImages: 2,
+      maxVideos: 0,
+      maxAudios: 0,
+      allowedInputMedia: { image: ['image/jpeg'], video: [], audio: [] },
+    };
+    const videoRoute = { ...declaration(operation), paramSpec: { parameters } };
+    const ui = drawer({ ...model, category: 'video', videoRoute }, undefined, async () =>
+      respond({
+        ...success,
+        operation,
+        fields: {
+          inputFormats: { image: ['image/png'], video: ['video/mp4'], audio: ['audio/mpeg'] },
+        },
+        videoReferences: { maxImages: 9, maxVideos: 3, maxAudios: 3 },
+      }),
+    );
+    const table = () => element(ui.view(), (node) => node.props['aria-label'] === '预写入变更');
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(table())).toContain('媒体总输入上限29官方文档'));
+    expect(checkbox(ui, '写入 媒体总输入上限').props).toMatchObject({
+      checked: true,
+      disabled: true,
+      title: '随所选参考上限自动联动',
+    });
+    fire(checkbox(ui, '全选预写入变更'), 'onChange', { target: { checked: false } });
+    expect(textContent(table())).not.toContain('媒体总输入上限');
+    expect(textContent(ui.view())).toContain('已选 0 / 6 项变更');
+    expect(checkbox(ui, '写入 输入视频').props).toMatchObject({
+      checked: false,
+      disabled: true,
+      title: '需先勾选开启对应参考上限',
+    });
+    fire(checkbox(ui, '写入 参考视频上限'), 'onChange', { target: { checked: true } });
+    expect(checkbox(ui, '写入 输入视频').props).toMatchObject({ checked: false, disabled: false });
+    expect(textContent(table())).toContain('媒体总输入上限23官方文档');
+    expect(textContent(ui.view())).toContain('已选 2 / 7 项变更');
+    fire(button(ui.view(), '确认写入草稿（2 项）'), 'onClick');
+    expect(textContent(ui.view())).toContain('已写入 2 项变更（跳过 5 项），请核对后发布');
+    fire(button(ui.view(), '预览差异并发布路由'), 'onClick');
+    expect(JSON.parse(snapshots(ui.view()).at(-1)!)).toMatchObject({
+      paramSpec: {
+        parameters: {
+          ...parameters,
+          maxVideos: 3,
+          maxInputs: 3,
+          allowedInputMedia: {
+            ...parameters.allowedInputMedia,
+            video: ['video/mp4', 'video/quicktime'],
+          },
+        },
+      },
+    });
+    expect(ui.requests()).toHaveLength(1);
   });
 
   it.each([false, true])(

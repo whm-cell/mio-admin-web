@@ -17,20 +17,32 @@ import {
 import type { RouteDraft } from './routeFormHelpers';
 
 type VideoReferences = NonNullable<ModelAutofillItem['videoReferences']>;
+type MediaKind = keyof InputMediaFormats;
 const MAX_VIDEO_INPUTS = 16;
+const referenceKeys = { image: 'maxImages', video: 'maxVideos', audio: 'maxAudios' } as const;
 
 interface AppliedAutofillSummary extends Omit<ModelAutofillFields, 'inputFormats'> {
   inputFormats?: Partial<InputMediaFormats>;
-  videoReferences?: VideoReferences;
+  videoReferences?: Partial<VideoReferences>;
   maxInputs?: number;
 }
 
+export type AutofillRowId =
+  | Exclude<keyof ModelAutofillFields, 'inputFormats'>
+  | keyof VideoReferences
+  | 'maxInputs'
+  | `inputFormats.${MediaKind}`;
+
 export interface AutofillDiffRow {
-  key: keyof AppliedAutofillSummary;
+  id: AutofillRowId;
   label: string;
   before: string;
   after: string;
   source: 'OneLink' | '官方文档';
+  checked: boolean;
+  disabled: boolean;
+  disabledReason?: string;
+  autoLinked?: boolean;
 }
 
 const WARNING_LABELS: Record<ModelAutofillItem['warnings'][number], string> = {
@@ -72,121 +84,24 @@ function videoInputsConfirmed(item: ModelAutofillItem) {
   return item.onelink.status === 'ok' && !item.warnings.includes('ONELINK_UNCONFIRMED');
 }
 
-/** Only actual changes are reported. Keep conflicting chat budgets visible to the form validator. */
-export function applyModelAutofill(route: RouteDraft, item: ModelAutofillItem) {
-  const { fields } = item;
-  const videoReferences =
-    route.operation === 'video.generate' &&
-    item.videoReferences &&
-    videoInputsConfirmed(item) &&
-    referenceMaximum(item.videoReferences) <= MAX_VIDEO_INPUTS
-      ? item.videoReferences
-      : undefined;
-  const applied: AppliedAutofillSummary = {};
-  let next = route;
-  if (route.operation === 'chat') {
-    const meta = { ...readChatCapabilities(route) };
-    for (const key of ['contextWindow', 'maxOutputTokens'] as const) {
-      if (fields[key] !== undefined && fields[key] !== meta[key]) {
-        meta[key] = fields[key];
-        applied[key] = fields[key];
-      }
-    }
-    const reasoning = isPlainObject(meta.reasoning) ? meta.reasoning : undefined;
-    if (fields.reasoningSupported && reasoning?.supported !== true) {
-      meta.reasoning = { ...reasoning, supported: true };
-      applied.reasoningSupported = true;
-    }
-    if (fields.inputModalities) {
-      const vision = fields.inputModalities.length === 2;
-      if (
-        !sameValues(meta.inputModalities, fields.inputModalities) ||
-        (!vision && ('allowedInputImageTypes' in meta || hasChatImageBudget(route)))
-      ) {
-        setVisionCapability(meta, vision);
-        applied.inputModalities = fields.inputModalities;
-      }
-    }
-    next = { ...route, capabilityMetadata: meta };
-  } else {
-    const spec = route.paramSpec;
-    if (!isPlainObject(spec)) return { next, applied };
-    if (route.operation === 'image.generate') {
-      if (!acceptsImageReferences(spec)) return { next, applied };
-      const { maxReferenceImages } = fields;
-      if (maxReferenceImages !== undefined && maxReferenceImages !== spec.maxReferenceImages) {
-        next = { ...route, paramSpec: { ...spec, maxReferenceImages } };
-        applied.maxReferenceImages = maxReferenceImages;
-      }
-    }
-    if (route.operation === 'video.generate') {
-      const { parameters } = spec;
-      if (!isPlainObject(parameters)) return { next, applied };
-      const updated = { ...parameters };
-      if (fields.resolutions?.length && !sameValues(parameters.resolutions, fields.resolutions)) {
-        applied.resolutions = [...fields.resolutions];
-        updated.resolutions = applied.resolutions;
-      }
-      if (videoReferences) {
-        const { maxImages, maxVideos, maxAudios } = videoReferences;
-        // JSON edits can bypass the form's 0..16 integer constraint.
-        const previous = Number(parameters.maxInputs ?? 0);
-        const required = referenceMaximum(videoReferences);
-        const maxInputs =
-          Number.isSafeInteger(previous) && previous <= MAX_VIDEO_INPUTS
-            ? Math.max(previous, required)
-            : required;
-        if (
-          parameters.maxImages !== maxImages ||
-          parameters.maxVideos !== maxVideos ||
-          parameters.maxAudios !== maxAudios
-        )
-          applied.videoReferences = videoReferences;
-        if (parameters.maxInputs !== maxInputs) applied.maxInputs = maxInputs;
-        Object.assign(updated, { maxImages, maxVideos, maxAudios, maxInputs });
-      }
-      next = { ...route, paramSpec: { ...spec, parameters: updated } };
-    }
-  }
-
-  // A skipped suggestion should not be reported as matching the draft.
-  let applicable = !!videoReferences || Object.keys(fields).some((key) => key !== 'inputFormats');
-  // Only confirmed new limits may enable or disable kinds. Other suggestions update active MIME lists alone.
-  if (fields.inputFormats || videoReferences) {
-    const current = declaredFormats(next, route.operation);
-    const formats = draftFormats(next);
-    for (const kind of mediaKinds) {
-      const suggestion = fields.inputFormats?.[kind];
-      if (formats[kind].length && suggestion?.length) {
-        formats[kind] = suggestion;
-        applicable = true;
-      } else if (!videoReferences) formats[kind] = current[kind];
-      if (!sameValues(current[kind], formats[kind])) {
-        applied.inputFormats ??= {};
-        applied.inputFormats[kind] = formats[kind];
-      }
-    }
-    if (applied.inputFormats || applied.videoReferences)
-      next = normalizeInputFormats(next, formats);
-  }
-  return { next: Object.keys(applied).length ? next : route, applied, applicable };
-}
-
-const SOURCES: Record<AutofillDiffRow['key'], AutofillDiffRow['source']> = {
+const SOURCES: Record<AutofillRowId, AutofillDiffRow['source']> = {
   contextWindow: 'OneLink',
   maxOutputTokens: 'OneLink',
   inputModalities: 'OneLink',
   reasoningSupported: 'OneLink',
   resolutions: 'OneLink',
-  inputFormats: '官方文档',
+  'inputFormats.image': '官方文档',
+  'inputFormats.video': '官方文档',
+  'inputFormats.audio': '官方文档',
   maxReferenceImages: '官方文档',
-  videoReferences: '官方文档',
+  maxImages: '官方文档',
+  maxVideos: '官方文档',
+  maxAudios: '官方文档',
   maxInputs: '官方文档',
 };
 
-function referenceSummary({ maxImages, maxVideos, maxAudios }: Partial<VideoReferences>) {
-  if (maxImages == null && maxVideos == null && maxAudios == null) return '未设置';
-  return `${maxImages ?? '—'} 图 / ${maxVideos ?? '—'} 视频 / ${maxAudios ?? '—'} 音频`;
+function referenceSummary({ maxImages, maxVideos, maxAudios }: VideoReferences) {
+  return `${maxImages} 图 / ${maxVideos} 视频 / ${maxAudios} 音频`;
 }
 
 function numberLabel(value: unknown) {
@@ -198,89 +113,251 @@ function formatList(values: string[]) {
   return values.map(formatName).join(' / ') || '未设置';
 }
 
-export function buildAutofillPreview(route: RouteDraft, item: ModelAutofillItem) {
-  const { next, applied, applicable } = applyModelAutofill(route, item);
-  const rows: AutofillDiffRow[] = [];
-  function add(key: AutofillDiffRow['key'], label: string, before: string, after: string) {
-    rows.push({ key, label, before, after, source: SOURCES[key] });
+function visionLabels(route: RouteDraft, vision: boolean) {
+  const meta = readChatCapabilities(route);
+  let before = !Array.isArray(meta.inputModalities)
+    ? '未设置'
+    : chatSupportsVision(meta)
+      ? '视觉图片输入'
+      : '仅文本输入';
+  let after = vision ? '视觉图片输入' : '仅文本输入';
+  if (!vision) {
+    // Disabling vision also removes declared image settings, even on a text-only JSON draft.
+    const cleared = [];
+    if ('allowedInputImageTypes' in meta) {
+      before += ' · 图片格式 ' + formatList(declaredFormats(route, 'chat').image);
+      cleared.push('格式');
+    }
+    const budgets = VISION_BUDGET_FIELDS.filter(({ key }) => Object.hasOwn(meta, key));
+    for (const { key, label } of budgets) {
+      before += ` · ${label.split(' (')[0]} ${numberLabel(meta[key])}`;
+    }
+    if (budgets.length) cleared.push('预算');
+    if (cleared.length) after += `（清除图片${cleared.join('与')}）`;
+  }
+  return { before: before === after ? before + '（自定义）' : before, after };
+}
+
+type AddRow = (
+  id: AutofillRowId,
+  label: string,
+  before: string,
+  after: string,
+  state?: Pick<AutofillDiffRow, 'disabledReason' | 'autoLinked'>,
+) => boolean;
+
+function applyVideoLimits(
+  parameters: Record<string, unknown>,
+  limits: VideoReferences,
+  current: InputMediaFormats,
+  applied: AppliedAutofillSummary,
+  add: AddRow,
+) {
+  let hasLimitChanges = false;
+  let required = 0;
+  for (const kind of mediaKinds) {
+    const key = referenceKeys[kind];
+    const value = limits[key];
+    if (parameters[key] !== value) {
+      hasLimitChanges = true;
+      const label = kind === 'image' ? '参考图上限' : `参考${mediaLabels[kind]}上限`;
+      const clearing = value === 0 && current[kind].length > 0;
+      const before =
+        numberLabel(parameters[key]) + (clearing ? ' · 格式 ' + formatList(current[kind]) : '');
+      const after = clearing ? `0（清除${mediaLabels[kind]}格式）` : String(value);
+      if (add(key, label, before, after)) {
+        applied.videoReferences ??= {};
+        applied.videoReferences[key] = value;
+        if (clearing) {
+          applied.inputFormats ??= {};
+          applied.inputFormats[kind] = [];
+        }
+      }
+    }
+    required = Math.max(required, applied.videoReferences?.[key] ?? (Number(parameters[key]) || 0));
   }
 
-  const meta = readChatCapabilities(route);
-  for (const key of ['contextWindow', 'maxOutputTokens'] as const) {
-    if (applied[key] === undefined) continue;
-    const label = key === 'contextWindow' ? '上下文窗口' : '最大输出 Token';
-    add(key, label, numberLabel(meta[key]), numberLabel(applied[key]));
-  }
-  if (applied.reasoningSupported) {
-    const disabled = isPlainObject(meta.reasoning) && meta.reasoning.supported === false;
-    add('reasoningSupported', '思考模式', disabled ? '关闭' : '未设置', '开启');
-  }
-  if (applied.inputModalities) {
-    let before = !Array.isArray(meta.inputModalities)
-      ? '未设置'
-      : chatSupportsVision(meta)
-        ? '视觉图片输入'
-        : '仅文本输入';
-    const vision = applied.inputModalities.length === 2;
-    let after = vision ? '视觉图片输入' : '仅文本输入';
-    if (!vision) {
-      // Disabling vision also removes declared image settings, even on a text-only JSON draft.
-      const cleared = [];
-      if ('allowedInputImageTypes' in meta) {
-        before += ' · 图片格式 ' + formatList(declaredFormats(route, 'chat').image);
-        cleared.push('格式');
-      }
-      const budgets = VISION_BUDGET_FIELDS.filter(({ key }) => Object.hasOwn(meta, key));
-      for (const { key, label } of budgets) {
-        before += ` · ${label.split(' (')[0]} ${numberLabel(meta[key])}`;
-      }
-      if (budgets.length) cleared.push('预算');
-      if (cleared.length) after += `（清除图片${cleared.join('与')}）`;
+  // A stale total is independently selectable only when all three limits already match.
+  if (hasLimitChanges && !applied.videoReferences) return;
+  const previous = parameters.maxInputs;
+  if (
+    typeof previous === 'number' &&
+    Number.isSafeInteger(previous) &&
+    previous >= required &&
+    previous <= MAX_VIDEO_INPUTS
+  )
+    return;
+  const linked = {
+    autoLinked: hasLimitChanges,
+    disabledReason: hasLimitChanges ? '随所选参考上限自动联动' : undefined,
+  };
+  if (add('maxInputs', '媒体总输入上限', numberLabel(previous), String(required), linked))
+    applied.maxInputs = required;
+}
+
+/** Offer all changes against the original draft, applying only the effective selection. */
+export function applyModelAutofill(
+  route: RouteDraft,
+  item: ModelAutofillItem,
+  selectedIds?: ReadonlySet<AutofillRowId>,
+) {
+  const { fields } = item;
+  const applied: AppliedAutofillSummary = {};
+  const rows: AutofillDiffRow[] = [];
+  const current = declaredFormats(route, route.operation);
+  let applicable = Object.keys(fields).some((key) => key !== 'inputFormats');
+  let next = route;
+
+  const add: AddRow = (id, label, before, after, state = {}) => {
+    const disabled = !!state.disabledReason;
+    const checked = !!state.autoLinked || (!disabled && (selectedIds?.has(id) ?? true));
+    rows.push({ id, label, before, after, source: SOURCES[id], checked, disabled, ...state });
+    return checked;
+  };
+
+  function offerFormat(kind: MediaKind, values: string[] | undefined, disabledReason?: string) {
+    if (!values) return;
+    applicable = true;
+    if (sameValues(current[kind], values)) return;
+    const label = route.operation === 'audio.clone' ? '音频样本' : '输入' + mediaLabels[kind];
+    const after = values.length ? formatList(values) : '已关闭';
+    if (add(`inputFormats.${kind}`, label, formatList(current[kind]), after, { disabledReason })) {
+      applied.inputFormats ??= {};
+      applied.inputFormats[kind] = values;
     }
-    add('inputModalities', '输入能力', before === after ? before + '（自定义）' : before, after);
   }
-  const spec = route.paramSpec as Record<string, unknown> | undefined;
-  const params = (spec?.parameters ?? {}) as Record<string, unknown>;
-  if (applied.resolutions) {
-    const current = params.resolutions;
-    const before = Array.isArray(current) && current.length ? current.join(' / ') : '未设置';
-    add('resolutions', '视频清晰度', before, applied.resolutions.join(' / '));
-  }
-  if (applied.maxReferenceImages !== undefined)
-    add(
-      'maxReferenceImages',
-      '参考图上限',
-      numberLabel(spec?.maxReferenceImages),
-      numberLabel(applied.maxReferenceImages),
-    );
-  if (applied.videoReferences)
-    add(
-      'videoReferences',
-      '参考上限',
-      referenceSummary(params),
-      referenceSummary(applied.videoReferences),
-    );
-  if (applied.maxInputs !== undefined)
-    add(
-      'maxInputs',
-      '媒体总输入上限',
-      numberLabel(params.maxInputs),
-      numberLabel(applied.maxInputs),
-    );
-  if (applied.inputFormats) {
-    const current = declaredFormats(route, route.operation);
-    for (const kind of mediaKinds) {
-      const values = applied.inputFormats[kind];
-      if (!values) continue;
-      const label = route.operation === 'audio.clone' ? '音频样本' : '输入' + mediaLabels[kind];
-      add(
-        'inputFormats',
-        label,
-        formatList(current[kind]),
-        values.length ? formatList(values) : '已关闭',
+
+  if (route.operation === 'chat') {
+    const meta = { ...readChatCapabilities(route) };
+    for (const key of ['contextWindow', 'maxOutputTokens'] as const) {
+      const value = fields[key];
+      if (value === undefined || value === meta[key]) continue;
+      const label = key === 'contextWindow' ? '上下文窗口' : '最大输出 Token';
+      if (add(key, label, numberLabel(meta[key]), numberLabel(value))) {
+        meta[key] = value;
+        applied[key] = value;
+      }
+    }
+    const reasoning = isPlainObject(meta.reasoning) ? meta.reasoning : undefined;
+    if (fields.reasoningSupported && reasoning?.supported !== true) {
+      const before = reasoning?.supported === false ? '关闭' : '未设置';
+      if (add('reasoningSupported', '思考模式', before, '开启')) {
+        meta.reasoning = { ...reasoning, supported: true };
+        applied.reasoningSupported = true;
+      }
+    }
+    const hadVision = chatSupportsVision(meta);
+    const vision = fields.inputModalities ? fields.inputModalities.length === 2 : hadVision;
+    if (
+      fields.inputModalities &&
+      (!sameValues(meta.inputModalities, fields.inputModalities) ||
+        (!vision && ('allowedInputImageTypes' in meta || hasChatImageBudget(route))))
+    ) {
+      const { before, after } = visionLabels(route, vision);
+      if (add('inputModalities', '输入能力', before, after)) {
+        setVisionCapability(meta, vision);
+        applied.inputModalities = fields.inputModalities;
+      }
+    }
+    next = { ...route, capabilityMetadata: meta };
+    if (vision && fields.inputFormats?.image.length) {
+      offerFormat(
+        'image',
+        fields.inputFormats.image,
+        chatSupportsVision(meta) ? undefined : '需先勾选开启视觉',
       );
     }
+    if (!hadVision && vision && applied.inputModalities && !applied.inputFormats)
+      next = normalizeInputFormats(next);
+  } else {
+    const spec = route.paramSpec;
+    if (!isPlainObject(spec)) return { next, applied, rows, applicable: false };
+    if (route.operation === 'image.generate') {
+      if (!acceptsImageReferences(spec)) return { next, applied, rows, applicable: false };
+      const { maxReferenceImages } = fields;
+      if (
+        maxReferenceImages !== undefined &&
+        maxReferenceImages !== spec.maxReferenceImages &&
+        add(
+          'maxReferenceImages',
+          '参考图上限',
+          numberLabel(spec.maxReferenceImages),
+          numberLabel(maxReferenceImages),
+        )
+      ) {
+        next = { ...route, paramSpec: { ...spec, maxReferenceImages } };
+        applied.maxReferenceImages = maxReferenceImages;
+      }
+      if (fields.inputFormats?.image.length) offerFormat('image', fields.inputFormats.image);
+    }
+    if (route.operation === 'audio.clone' && fields.inputFormats?.audio.length)
+      offerFormat('audio', fields.inputFormats.audio);
+    if (route.operation === 'video.generate') {
+      const { parameters } = spec;
+      if (!isPlainObject(parameters)) return { next, applied, rows, applicable: false };
+      if (fields.resolutions?.length && !sameValues(parameters.resolutions, fields.resolutions)) {
+        const previous = parameters.resolutions;
+        const before = Array.isArray(previous) && previous.length ? previous.join(' / ') : '未设置';
+        if (add('resolutions', '视频清晰度', before, fields.resolutions.join(' / '))) {
+          applied.resolutions = [...fields.resolutions];
+        }
+      }
+      const limits =
+        item.videoReferences &&
+        videoInputsConfirmed(item) &&
+        referenceMaximum(item.videoReferences) <= MAX_VIDEO_INPUTS
+          ? item.videoReferences
+          : undefined;
+      if (limits) {
+        applicable = true;
+        applyVideoLimits(parameters, limits, current, applied, add);
+      }
+      const updated: Record<string, unknown> = { ...parameters, ...applied.videoReferences };
+      if (applied.resolutions) updated.resolutions = applied.resolutions;
+      if (applied.maxInputs !== undefined) updated.maxInputs = applied.maxInputs;
+      next = { ...route, paramSpec: { ...spec, parameters: updated } };
+      // Candidates remain visible even if their enabling limit is currently unchecked.
+      const defaults =
+        limits &&
+        draftFormats({
+          ...route,
+          paramSpec: { ...spec, parameters: { ...parameters, ...limits } },
+        });
+      for (const kind of mediaKinds) {
+        const key = referenceKeys[kind];
+        const wasActive = Number(parameters[key]) > 0;
+        if (limits ? limits[key] === 0 : !wasActive) {
+          if (limits && parameters[key] === 0) offerFormat(kind, []);
+          continue;
+        }
+        const suggestion = fields.inputFormats?.[kind];
+        const disabledReason =
+          !wasActive && !applied.videoReferences?.[key] ? '需先勾选开启对应参考上限' : undefined;
+        offerFormat(kind, suggestion?.length ? suggestion : defaults?.[kind], disabledReason);
+        if (
+          !wasActive &&
+          applied.videoReferences?.[key] &&
+          defaults &&
+          !applied.inputFormats?.[kind]
+        ) {
+          applied.inputFormats ??= {};
+          applied.inputFormats[kind] = defaults[kind];
+        }
+      }
+    }
   }
+  if (applied.inputFormats)
+    next = normalizeInputFormats(next, { ...current, ...applied.inputFormats });
+  return { next: Object.keys(applied).length ? next : route, applied, rows, applicable };
+}
+
+export function buildAutofillPreview(
+  route: RouteDraft,
+  item: ModelAutofillItem,
+  selectedIds?: ReadonlySet<AutofillRowId>,
+) {
+  const { next, rows, applicable } = applyModelAutofill(route, item, selectedIds);
+  const selectedCount = rows.filter((row) => row.checked).length;
   const notes = autofillNotes(item);
   if (!rows.length) {
     notes.unshift(
@@ -291,7 +368,7 @@ export function buildAutofillPreview(route: RouteDraft, item: ModelAutofillItem)
           : '未回填，当前草稿没有可更新的字段',
     );
   }
-  return { next, rows, message: notes.join('；') };
+  return { next, rows, message: notes.join('；'), selectedCount, totalCount: rows.length };
 }
 
 function autofillNotes(item: ModelAutofillItem) {

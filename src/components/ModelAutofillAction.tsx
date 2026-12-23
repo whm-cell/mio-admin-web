@@ -4,7 +4,7 @@ import type { ModelAutofillDraft, ModelAutofillItem } from '../modelAutofillType
 import { modelSpecRequestError } from './ChatRouteForm';
 import { inputCapabilities, mediaKinds } from './inputMediaFormats';
 import { buildAutofillPreview } from './modelAutofill';
-import type { AutofillDiffRow } from './modelAutofill';
+import type { AutofillDiffRow, AutofillRowId } from './modelAutofill';
 import type { RouteDraft } from './routeFormHelpers';
 
 interface Props {
@@ -13,11 +13,19 @@ interface Props {
   onApply: (expected: RouteDraft, next: RouteDraft) => void;
 }
 
-interface Feedback {
-  route: RouteDraft;
-  message?: string;
-  failed?: boolean;
-  preview?: ReturnType<typeof buildAutofillPreview>;
+type Feedback =
+  | { route: RouteDraft; message: string; failed?: boolean }
+  | { route: RouteDraft; item: ModelAutofillItem; selectedIds: ReadonlySet<AutofillRowId> };
+
+function selectionFor(rows: AutofillDiffRow[], checked = true, id?: AutofillRowId) {
+  const ids = new Set<AutofillRowId>();
+  for (const row of rows) {
+    if (row.autoLinked) continue;
+    // Keep dependent rows unchecked when the operator re-enables their parent individually.
+    const selected = id === undefined || row.id === id ? checked : row.checked;
+    if (selected) ids.add(row.id);
+  }
+  return ids;
 }
 
 export function ModelAutofillAction({ rawModelId, routeDraft, onApply }: Props) {
@@ -89,14 +97,18 @@ export function ModelAutofillAction({ rawModelId, routeDraft, onApply }: Props) 
     const preview = buildAutofillPreview(routeDraft, item);
     setFeedback(
       preview.rows.length
-        ? { route: routeDraft, preview }
+        ? { route: routeDraft, item, selectedIds: selectionFor(preview.rows) }
         : { route: routeDraft, message: preview.message, failed: item.status === 'failed' },
     );
   }
 
   const current = feedback?.route === routeDraft ? feedback : null;
-  const preview = current?.preview;
-  const message = loading ? '正在回填 OneLink 与官方文档…' : current?.message;
+  const notice = current && 'message' in current ? current : null;
+  const selection = current && 'item' in current ? current : null;
+  const preview = selection
+    ? buildAutofillPreview(routeDraft, selection.item, selection.selectedIds)
+    : null;
+  const message = loading ? '正在回填 OneLink 与官方文档…' : notice?.message;
   return (
     <>
       <button
@@ -112,21 +124,24 @@ export function ModelAutofillAction({ rawModelId, routeDraft, onApply }: Props) 
         <span
           role="status"
           title={message}
-          className={`order-last min-w-0 basis-full text-xs leading-5 break-words ${current?.failed ? 'text-rose-700' : 'text-slate-600'}`}
+          className={`order-last min-w-0 basis-full text-xs leading-5 break-words ${notice?.failed ? 'text-rose-700' : 'text-slate-600'}`}
         >
           {message}
         </span>
       )}
-      {preview && (
+      {selection && preview && (
         <ModelAutofillPreview
-          rows={preview.rows}
-          message={preview.message}
+          preview={preview}
+          onSelectionChange={(selectedIds) => setFeedback({ ...selection, selectedIds })}
           onCancel={() => setFeedback(null)}
           onConfirm={() => {
+            const { selectedCount, totalCount } = preview;
+            if (!selectedCount) return;
+            const skipped = totalCount - selectedCount;
             onApply(routeDraft, preview.next);
             setFeedback({
               route: preview.next,
-              message: `已写入 ${preview.rows.length} 项变更，请核对后发布`,
+              message: `已写入 ${selectedCount} 项变更${skipped ? `（跳过 ${skipped} 项）` : ''}，请核对后发布`,
             });
           }}
         />
@@ -136,21 +151,23 @@ export function ModelAutofillAction({ rawModelId, routeDraft, onApply }: Props) 
 }
 
 function ModelAutofillPreview({
-  rows,
-  message,
+  preview,
+  onSelectionChange,
   onCancel,
   onConfirm,
 }: {
-  rows: AutofillDiffRow[];
-  message: string;
+  preview: ReturnType<typeof buildAutofillPreview>;
+  onSelectionChange: (ids: ReadonlySet<AutofillRowId>) => void;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const { rows, message, selectedCount, totalCount } = preview;
+  const allSelected = selectedCount === totalCount;
   return (
     <div className="order-last min-w-0 basis-full rounded-lg border border-slate-200 bg-slate-50 text-xs text-slate-700 tabular-nums">
       <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <span role="status" className="font-medium text-slate-900">
-          预写入预览 · 共 {rows.length} 项变更（尚未写入草稿）
+          预写入预览 · 已选 {selectedCount} / {totalCount} 项变更（尚未写入草稿）
         </span>
         <div className="flex items-center gap-2">
           <button
@@ -162,10 +179,11 @@ function ModelAutofillPreview({
           </button>
           <button
             type="button"
+            disabled={selectedCount === 0}
             onClick={onConfirm}
-            className="cursor-pointer rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white hover:bg-indigo-700"
+            className="rounded-md bg-indigo-600 px-2.5 py-1 font-medium text-white enabled:cursor-pointer enabled:hover:bg-indigo-700 disabled:opacity-60"
           >
-            确认写入草稿
+            确认写入草稿（{selectedCount} 项）
           </button>
         </div>
       </div>
@@ -177,6 +195,18 @@ function ModelAutofillPreview({
       <table aria-label="预写入变更" className="w-full table-fixed text-left">
         <thead className="border-y border-slate-200 text-slate-500">
           <tr>
+            <th scope="col" className="w-8 py-1.5 pl-3">
+              <input
+                type="checkbox"
+                aria-label="全选预写入变更"
+                className="size-4 accent-indigo-600"
+                checked={allSelected}
+                ref={(el) => {
+                  if (el) el.indeterminate = selectedCount > 0 && !allSelected;
+                }}
+                onChange={(event) => onSelectionChange(selectionFor(rows, event.target.checked))}
+              />
+            </th>
             <th scope="col" className="w-1/5 px-3 py-1.5 font-medium">
               字段
             </th>
@@ -192,18 +222,31 @@ function ModelAutofillPreview({
           </tr>
         </thead>
         <tbody className="divide-y divide-slate-200">
-          {rows.map(({ label, before, after, source }) => (
-            <tr key={label}>
-              <th scope="row" className="truncate px-3 py-1.5 font-medium" title={label}>
-                {label}
+          {rows.map((row) => (
+            <tr key={row.id}>
+              <td className="py-1.5 pl-3">
+                <input
+                  type="checkbox"
+                  aria-label={`写入 ${row.label}`}
+                  className="size-4 accent-indigo-600"
+                  checked={row.checked}
+                  disabled={row.disabled}
+                  title={row.disabledReason}
+                  onChange={(event) =>
+                    onSelectionChange(selectionFor(rows, event.target.checked, row.id))
+                  }
+                />
+              </td>
+              <th scope="row" className="truncate px-3 py-1.5 font-medium" title={row.label}>
+                {row.label}
               </th>
-              <td className="truncate px-2 py-1.5" title={before}>
-                {before}
+              <td className="truncate px-2 py-1.5" title={row.before}>
+                {row.before}
               </td>
-              <td className="truncate px-2 py-1.5 font-medium text-slate-900" title={after}>
-                {after}
+              <td className="truncate px-2 py-1.5 font-medium text-slate-900" title={row.after}>
+                {row.after}
               </td>
-              <td className="px-2 py-1.5 text-slate-600">{source}</td>
+              <td className="px-2 py-1.5 text-slate-600">{row.source}</td>
             </tr>
           ))}
         </tbody>

@@ -62,14 +62,14 @@ describe('one-click autofill', () => {
     expect(button(ui.view(), '一键回填官方配置').props.disabled).toBe(true);
     expect(renderToStaticMarkup(ui.view())).toContain('正在回填');
     await vi.waitFor(() =>
-      expect(textContent(ui.view())).toContain('预写入预览 · 共 4 项变更（尚未写入草稿）'),
+      expect(textContent(ui.view())).toContain('预写入预览 · 已选 4 / 4 项变更（尚未写入草稿）'),
     );
     expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(200_000);
     expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('32000');
     const table = element(ui.view(), (node) => node.type === 'table');
     expect(textContent(table)).toContain('输入能力仅文本输入视觉图片输入OneLink');
     expect(textContent(table)).not.toContain('思考模式');
-    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    fire(button(ui.view(), '确认写入草稿（4 项）'), 'onClick');
     expect(numberInput(ui.view(), '上下文窗口（可选）').props.value).toBe(512_000);
     expect(numberInput(ui.view(), '最大输出 Token').props.value).toBe('64000');
     const html = renderToStaticMarkup(ui.view());
@@ -114,6 +114,42 @@ describe('one-click autofill', () => {
     });
   });
 
+  it('disables image formats without vision and writes platform defaults when enabling vision alone', async () => {
+    const suggestion = autofillItem({
+      fields: {
+        inputModalities: ['text', 'image'],
+        inputFormats: { image: ['image/png'], video: [], audio: [] },
+      },
+    });
+    const ui = drawer(chatModel({ inputModalities: ['text'] }), undefined, async () =>
+      autofillResponse(suggestion),
+    );
+    const checkbox = (label: string) =>
+      element(ui.view(), (node) => node.props['aria-label'] === label);
+    fire(button(ui.view(), '一键回填官方配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(ui.view())).toContain('已选 2 / 2 项变更'));
+    fire(checkbox('写入 输入能力'), 'onChange', { target: { checked: false } });
+    expect(checkbox('写入 输入图片').props).toMatchObject({
+      checked: false,
+      disabled: true,
+      title: '需先勾选开启视觉',
+    });
+    expect(textContent(ui.view())).toContain('已选 0 / 2 项变更');
+    fire(checkbox('全选预写入变更'), 'onChange', { target: { checked: true } });
+    expect(checkbox('写入 输入图片').props).toMatchObject({ checked: true, disabled: false });
+    fire(checkbox('写入 输入图片'), 'onChange', { target: { checked: false } });
+    fire(button(ui.view(), '确认写入草稿（1 项）'), 'onClick');
+    expect(textContent(ui.view())).toContain('已写入 1 项变更（跳过 1 项），请核对后发布');
+    fire(button(ui.view(), 'JSON'), 'onClick');
+    expect(JSON.parse(String(jsonField(ui.view()).props.value))).toMatchObject({
+      capabilityMetadata: {
+        inputModalities: ['text', 'image'],
+        allowedInputImageTypes: ['image/jpeg', 'image/png', 'image/webp'],
+      },
+    });
+    expect(ui.requests()).toHaveLength(1);
+  });
+
   it('sends the current visual switch on each click and shows unconfirmed formats only on an active draft', async () => {
     const ui = drawer(chatModel({ inputModalities: ['text'] }), undefined, async () =>
       autofillResponse(
@@ -133,7 +169,9 @@ describe('one-click autofill', () => {
       );
     fire(vision(), 'onChange', { target: { checked: true } });
     fire(button(ui.view(), '一键回填官方配置'), 'onClick');
-    await vi.waitFor(() => expect(textContent(ui.view())).toContain('预写入预览 · 共 1 项变更'));
+    await vi.waitFor(() =>
+      expect(textContent(ui.view())).toContain('预写入预览 · 已选 1 / 1 项变更'),
+    );
     const status = element(
       ui.view(),
       (node) => node.props.role === 'status' && textContent(node).includes('OneLink 未确认'),
@@ -144,7 +182,7 @@ describe('one-click autofill', () => {
     expect(status.props.title).toBe(textContent(status));
     expect(textContent(status)).not.toContain('ONELINK_UNCONFIRMED');
     expect(vision().props.checked).toBe(true);
-    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    fire(button(ui.view(), '确认写入草稿（1 项）'), 'onClick');
     expect(button(ui.view(), 'PNG').props['aria-pressed']).toBe(true);
     expect(button(ui.view(), 'JPG').props['aria-pressed']).toBe(false);
     fire(vision(), 'onChange', { target: { checked: false } });
@@ -191,7 +229,7 @@ describe('one-click autofill', () => {
     expect(textContent(status)).toContain('线路额度不同');
     expect(textContent(status)).toContain('64,000–80,000');
     expect(status.props.title).toBe(textContent(status));
-    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    fire(button(ui.view(), '确认写入草稿（1 项）'), 'onClick');
     expect(numberInput(ui.view(), '最大输出 Token').props).toMatchObject({
       value: '64000',
       max: 32_000,
@@ -271,10 +309,10 @@ describe('one-click autofill', () => {
     expect(textContent(preview)).toBe(
       '字段当前草稿预写入来源输入能力视觉图片输入 · 单次最大图片数 4仅文本输入（清除图片预算）OneLink',
     );
-    expect(element(preview, (node) => node.type === 'td').props.title).toBe(
+    expect(element(preview, (node) => node.type === 'td' && !!node.props.title).props.title).toBe(
       '视觉图片输入 · 单次最大图片数 4',
     );
-    fire(button(ui.view(), '确认写入草稿'), 'onClick');
+    fire(button(ui.view(), '确认写入草稿（1 项）'), 'onClick');
     fire(button(ui.view(), 'JSON'), 'onClick');
     // Vision off also drops the image budget the route contract ties to image input.
     const stored = JSON.parse(String(jsonField(ui.view()).props.value)) as {
