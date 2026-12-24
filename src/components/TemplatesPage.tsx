@@ -2,6 +2,8 @@ import { Code2, Plus, RefreshCw, Sliders, X } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { adminApi, parseRouteJson } from '../api';
+import { useModelWorkspaceStore } from './modelWorkspaceStore';
+import type { ModelWorkspaceStore } from './modelWorkspaceStore';
 import { PROVIDER_OPERATIONS } from '../types';
 import type {
   MediaProtocol,
@@ -20,7 +22,7 @@ import type { RouteDraft } from './routeFormHelpers';
 import { createScaffoldRoute, imageRouteChoices, splitCsvTokens } from './routeFormHelpers';
 import { RouteModalityForm } from './RouteModalityForm';
 import { ProtocolPaths } from './MediaProtocolSummary';
-import { EMPTY_TEMPLATE_LIBRARY, matchesProtocol } from './mediaProtocols';
+import { matchesProtocol } from './mediaProtocols';
 
 type ModalityFilter = 'all' | 'chat' | 'image' | 'video' | 'voice';
 
@@ -464,11 +466,17 @@ function ProtocolList({
   );
 }
 
-export function TemplatesPage() {
-  const [{ items: templates, drivers, mediaProtocols }, setLibrary] =
-    useState(EMPTY_TEMPLATE_LIBRARY);
+interface TemplatesPageProps {
+  workspace?: ModelWorkspaceStore;
+}
+
+export function TemplatesPage({ workspace }: TemplatesPageProps = {}) {
+  const fallbackWorkspace = useModelWorkspaceStore();
+  const store = workspace ?? fallbackWorkspace;
+  const { isLoaded, ensureTemplates, refreshTemplates } = store;
+  const { items: templates, drivers, mediaProtocols } = store.templates;
   const [modality, setModality] = useState<ModalityFilter>('all');
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(() => !store.templatesLoaded);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [modalState, setModalState] = useState<{
@@ -477,20 +485,24 @@ export function TemplatesPage() {
     copy?: boolean;
   }>({ open: false });
 
-  const loadTemplates = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      setLibrary(await adminApi.listTemplates());
-    } catch (err) {
-      setError(err instanceof Error ? err.message : '加载快捷配置模板失败');
-    } finally {
-      setLoading(false);
-    }
-  }, []);
+  const loadTemplates = useCallback(
+    async (force = true) => {
+      if (!force && isLoaded('templates')) return;
+      setLoading(true);
+      setError(null);
+      try {
+        await (force ? refreshTemplates() : ensureTemplates());
+      } catch (err) {
+        setError(err instanceof Error ? err.message : '加载快捷配置模板失败');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [ensureTemplates, isLoaded, refreshTemplates],
+  );
 
   useEffect(() => {
-    void loadTemplates();
+    void loadTemplates(false);
   }, [loadTemplates]);
 
   const handleDelete = async (tpl: RouteTemplateItem) => {

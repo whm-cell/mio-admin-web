@@ -1,97 +1,175 @@
 import { RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { adminApi } from '../api';
-import type { AdminModelItem, AdminPlatformDefaultItem, DiscoveryCandidateItem } from '../types';
 import { catalogErrorMessage } from './CreateModelModal';
 import { ModelTableWorkspace } from './ModelTableWorkspace';
 import { OneLinkCandidatesPanel } from './OneLinkCandidatesPanel';
-import type { ProbeInfo } from './OneLinkProbeBar';
 import { OneLinkProbeBar } from './OneLinkProbeBar';
 import { ModelJsonMenu } from './ModelJsonMenu';
-import { EMPTY_TEMPLATE_LIBRARY } from './mediaProtocols';
+
+import { useModelWorkspaceStore } from './modelWorkspaceStore';
+import type { ModelWorkspaceStore } from './modelWorkspaceStore';
 
 interface OneLinkModelsPageProps {
   initialSearch?: string;
   onJumpToManual?: (query: string) => void;
   onOpenRevisions?: (rawModelId: string) => void;
+  workspace?: ModelWorkspaceStore;
+}
+
+function useOneLinkModelsData(workspace?: ModelWorkspaceStore) {
+  const fallbackWorkspace = useModelWorkspaceStore();
+  const store = workspace ?? fallbackWorkspace;
+  const {
+    isLoaded,
+    ensureModels,
+    refreshModels,
+    ensureTemplates,
+    refreshTemplates,
+    ensureProbe,
+    refreshProbe,
+    ensureCandidates,
+    refreshCandidates,
+    setCandidates,
+  } = store;
+
+  const [probeStatusError, setProbeStatusError] = useState<string | null>(null);
+  const [cacheError, setCacheError] = useState<string | null>(null);
+  const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [loading, setLoading] = useState(
+    () =>
+      !(store.modelsLoaded && store.templatesLoaded && store.probeLoaded && store.candidatesLoaded),
+  );
+  const probeRequest = useRef(0);
+  const catalogRequest = useRef(0);
+
+  const loadTemplates = useCallback(
+    async (force = true) => {
+      await (force ? refreshTemplates() : ensureTemplates());
+    },
+    [ensureTemplates, refreshTemplates],
+  );
+
+  const loadProbeAndCandidates = useCallback(
+    async (force = true) => {
+      const request = ++probeRequest.current;
+      const [probeRes, candRes] = await Promise.allSettled([
+        force ? refreshProbe() : ensureProbe(),
+        force ? refreshCandidates() : ensureCandidates(),
+      ]);
+      if (request !== probeRequest.current) return;
+      if (probeRes.status === 'fulfilled') {
+        setProbeStatusError(null);
+      } else {
+        setProbeStatusError(catalogErrorMessage(probeRes.reason, '读取探测状态失败'));
+      }
+      if (candRes.status === 'fulfilled') {
+        setCacheError(null);
+      } else {
+        setCacheError(catalogErrorMessage(candRes.reason, '读取探测缓存失败'));
+      }
+    },
+    [ensureCandidates, ensureProbe, refreshCandidates, refreshProbe],
+  );
+
+  const loadAll = useCallback(
+    async (force = true) => {
+      if (
+        !force &&
+        isLoaded('models') &&
+        isLoaded('templates') &&
+        isLoaded('probe') &&
+        isLoaded('candidates')
+      ) {
+        return;
+      }
+      const request = ++catalogRequest.current;
+      setLoading(true);
+      setError(null);
+      const [modelsRes, tplRes] = await Promise.allSettled([
+        force ? refreshModels() : ensureModels(),
+        loadTemplates(force),
+        loadProbeAndCandidates(force),
+      ]);
+      if (request !== catalogRequest.current) return;
+      if (modelsRes.status === 'fulfilled') {
+        setFullCatalogError(null);
+      } else {
+        setFullCatalogError(catalogErrorMessage(modelsRes.reason, '加载模型列表失败'));
+      }
+      if (tplRes.status === 'rejected' && modelsRes.status === 'fulfilled') {
+        setError((prev) => prev ?? catalogErrorMessage(tplRes.reason, '加载快捷模板失败'));
+      }
+      setLoading(false);
+    },
+    [ensureModels, isLoaded, loadProbeAndCandidates, loadTemplates, refreshModels],
+  );
+
+  const refreshAll = useCallback(() => loadAll(true), [loadAll]);
+  const refreshTemplatesOnly = useCallback(() => loadTemplates(true), [loadTemplates]);
+  const refreshProbeOnly = useCallback(
+    () => loadProbeAndCandidates(true),
+    [loadProbeAndCandidates],
+  );
+
+  useEffect(() => {
+    void loadAll(false);
+  }, [loadAll]);
+
+  return {
+    allModels: store.models?.items ?? [],
+    platformDefaults: store.models?.platformDefaults ?? null,
+    templatesLibrary: store.templates,
+    probe: store.probe,
+    candidates: store.candidates,
+    loading,
+    error,
+    setError,
+    probeStatusError,
+    cacheError,
+    setCacheError,
+    fullCatalogError,
+    setCandidates,
+    loadProbeAndCandidates,
+    loadAll,
+    refreshAll,
+    refreshTemplatesOnly,
+    refreshProbeOnly,
+  };
 }
 
 export function OneLinkModelsPage({
   initialSearch = '',
   onJumpToManual,
   onOpenRevisions,
+  workspace,
 }: OneLinkModelsPageProps) {
   const [subTab, setSubTab] = useState<'imported' | 'candidates'>('imported');
-  const [allModels, setAllModels] = useState<AdminModelItem[]>([]);
-  const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
-  const [{ items: templates, drivers, categories, mediaProtocols }, setLibrary] =
-    useState(EMPTY_TEMPLATE_LIBRARY);
-  const [probe, setProbe] = useState<ProbeInfo | null>(null);
-  const [probeStatusError, setProbeStatusError] = useState<string | null>(null);
-  const [candidates, setCandidates] = useState<DiscoveryCandidateItem[]>([]);
-  const [cacheError, setCacheError] = useState<string | null>(null);
-  const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(true);
   const [probeBusy, setProbeBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const [recentImportedModelId, setRecentImportedModelId] = useState<string | null>(null);
   const [statusPreset, setStatusPreset] = useState<'' | 'upstream_missing'>('');
-  const probeRequest = useRef(0);
-  const catalogRequest = useRef(0);
-
-  const loadTemplates = useCallback(async () => {
-    setLibrary(await adminApi.listTemplates());
-  }, []);
-
-  const loadProbeAndCandidates = useCallback(async () => {
-    const request = ++probeRequest.current;
-    const [probeRes, candRes] = await Promise.allSettled([
-      adminApi.getProbeStatus(),
-      adminApi.listDiscoveryCandidates(),
-    ]);
-    if (request !== probeRequest.current) return;
-    if (probeRes.status === 'fulfilled') {
-      setProbe(probeRes.value);
-      setProbeStatusError(null);
-    } else {
-      setProbeStatusError(catalogErrorMessage(probeRes.reason, '读取探测状态失败'));
-    }
-    if (candRes.status === 'fulfilled') {
-      setCandidates(candRes.value.candidates);
-      setCacheError(null);
-    } else {
-      setCacheError(catalogErrorMessage(candRes.reason, '读取探测缓存失败'));
-    }
-  }, []);
-
-  const loadAll = useCallback(async () => {
-    const request = ++catalogRequest.current;
-    setLoading(true);
-    setError(null);
-    const [modelsRes, tplRes] = await Promise.allSettled([
-      adminApi.listModels(),
-      loadTemplates(),
-      loadProbeAndCandidates(),
-    ]);
-    if (request !== catalogRequest.current) return;
-    if (modelsRes.status === 'fulfilled') {
-      setAllModels(modelsRes.value.items);
-      setPlatformDefaults(modelsRes.value.platformDefaults ?? null);
-      setFullCatalogError(null);
-    } else {
-      setFullCatalogError(catalogErrorMessage(modelsRes.reason, '加载模型列表失败'));
-    }
-    if (tplRes.status === 'rejected' && modelsRes.status === 'fulfilled') {
-      setError((prev) => prev ?? catalogErrorMessage(tplRes.reason, '加载快捷模板失败'));
-    }
-    setLoading(false);
-  }, [loadTemplates, loadProbeAndCandidates]);
-
-  useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+  const {
+    allModels,
+    platformDefaults,
+    templatesLibrary: { items: templates, drivers, categories, mediaProtocols },
+    probe,
+    candidates,
+    loading,
+    error,
+    setError,
+    probeStatusError,
+    cacheError,
+    setCacheError,
+    fullCatalogError,
+    setCandidates,
+    loadProbeAndCandidates,
+    loadAll,
+    refreshAll,
+    refreshTemplatesOnly,
+    refreshProbeOnly,
+  } = useOneLinkModelsData(workspace);
 
   const onelinkModels = allModels.filter((item) => item.originSource !== 'admin-manual');
   const manualModels = allModels.filter((item) => item.originSource === 'admin-manual');
@@ -173,7 +251,7 @@ export function OneLinkModelsPage({
           void loadProbeAndCandidates();
         }}
         onProbeError={(msg) => setError(msg)}
-        onRefreshProbeStatus={() => void loadProbeAndCandidates()}
+        onRefreshProbeStatus={() => void refreshProbeOnly()}
       />
 
       {pageError && (
@@ -214,8 +292,8 @@ export function OneLinkModelsPage({
           initialStatus={statusPreset}
           editingModelId={editingModelId}
           onEditingModelIdChange={setEditingModelId}
-          onRefreshAll={loadAll}
-          onRefreshTemplates={loadTemplates}
+          onRefreshAll={refreshAll}
+          onRefreshTemplates={refreshTemplatesOnly}
           onNotice={(msg) => {
             setNotice(msg);
             setRecentImportedModelId(null);

@@ -17,10 +17,11 @@ import {
   Users,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { ComponentProps } from 'react';
 import { adminApi } from './api';
 import { AnnouncementsPage } from './components/AnnouncementsPage';
+import { useModelWorkspaceStore } from './components/modelWorkspaceStore';
 import { AccountSettingsPage } from './components/AccountSettingsPage';
 import { ComputeWorkersPage } from './components/ComputeWorkersPage';
 import { DynamicModelsPage } from './components/DynamicModelsPage';
@@ -131,6 +132,8 @@ export function resolveInitialNav(search: string): NavKey {
 }
 
 export default function App() {
+  const modelWorkspace = useModelWorkspaceStore();
+  const { reset: resetModelWorkspace, invalidateModels, invalidateDynamicScenes } = modelWorkspace;
   const [admin, setAdmin] = useState<AdminAccount | null>(null);
   const [checkingSession, setCheckingSession] = useState(true);
   const [activeNav, setActiveNav] = useState<NavKey>(() =>
@@ -164,9 +167,19 @@ export default function App() {
     handleSelectNav('revisions');
   };
 
+  const handleRouteRolledBack = useCallback(() => {
+    invalidateModels();
+    invalidateDynamicScenes();
+  }, [invalidateModels, invalidateDynamicScenes]);
+
+  const clearSession = useCallback(() => {
+    resetModelWorkspace();
+    setAdmin(null);
+  }, [resetModelWorkspace]);
+
   const handleLogout = async () => {
     await adminApi.logout().catch(() => {});
-    setAdmin(null);
+    clearSession();
   };
 
   if (checkingSession) {
@@ -280,10 +293,11 @@ export default function App() {
 
         <div className="p-6 max-w-[1440px] w-full mx-auto">
           {activeNav === 'models-dynamic' && (
-            <DynamicModelsPage onOpenRevisions={openRevisionsFor} />
+            <DynamicModelsPage workspace={modelWorkspace} onOpenRevisions={openRevisionsFor} />
           )}
           {activeNav === 'models-onelink' && (
             <OneLinkModelsPage
+              workspace={modelWorkspace}
               initialSearch={onelinkInitialSearch}
               onJumpToManual={(q) => {
                 setManualInitialSearch(q);
@@ -294,6 +308,7 @@ export default function App() {
           )}
           {activeNav === 'models-manual' && (
             <ManualModelsPage
+              workspace={modelWorkspace}
               initialSearch={manualInitialSearch}
               onJumpToOneLink={(q) => {
                 setOnelinkInitialSearch(q);
@@ -302,26 +317,20 @@ export default function App() {
               onOpenRevisions={openRevisionsFor}
             />
           )}
-          {activeNav === 'models-templates' && <TemplatesPage />}
-          {activeNav === 'models-voices' && (
-            <VoiceLibraryPage onSessionExpired={() => setAdmin(null)} />
-          )}
+          {activeNav === 'models-templates' && <TemplatesPage workspace={modelWorkspace} />}
+          {activeNav === 'models-voices' && <VoiceLibraryPage onSessionExpired={clearSession} />}
           {activeNav === 'monitoring' && (
             <MonitoringPage onOpenComputeWorkers={() => handleSelectNav('workers')} />
           )}
-          {activeNav === 'workers' && (
-            <ComputeWorkersPage onSessionExpired={() => setAdmin(null)} />
+          {activeNav === 'workers' && <ComputeWorkersPage onSessionExpired={clearSession} />}
+          {activeNav === 'revisions' && (
+            <RevisionsPage {...revisions} onRolledBack={handleRouteRolledBack} />
           )}
-          {activeNav === 'revisions' && <RevisionsPage {...revisions} />}
           {activeNav === 'users' && (
-            <UsersPage onOpenRevisions={openRevisionsFor} onSessionExpired={() => setAdmin(null)} />
+            <UsersPage onOpenRevisions={openRevisionsFor} onSessionExpired={clearSession} />
           )}
-          {activeNav === 'announcements' && (
-            <AnnouncementsPage onSessionExpired={() => setAdmin(null)} />
-          )}
-          {activeNav === 'home-examples' && (
-            <HomeExamplesPage onSessionExpired={() => setAdmin(null)} />
-          )}
+          {activeNav === 'announcements' && <AnnouncementsPage onSessionExpired={clearSession} />}
+          {activeNav === 'home-examples' && <HomeExamplesPage onSessionExpired={clearSession} />}
           {activeNav === 'settings' && (
             <GlobalSettingsPage onOpenRevisions={() => handleSelectNav('revisions')} />
           )}

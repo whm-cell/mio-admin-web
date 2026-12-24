@@ -16,9 +16,11 @@ const ACTION_BADGES: Record<string, { label: string; style: string }> = {
 export function RevisionsPage({
   initialRawModelId = '',
   initialTab = 'routes',
+  onRolledBack,
 }: {
   initialRawModelId?: string;
   initialTab?: 'routes' | 'audits';
+  onRolledBack?: () => void;
 }) {
   const [tab, setTab] = useState(initialTab);
   const [filterModelId, setFilterModelId] = useState(initialRawModelId);
@@ -69,6 +71,7 @@ export function RevisionsPage({
         rev.id,
         `从后台一键回滚至历史版本 v${rev.declaration_version}`,
       );
+      if (!res.unchanged) onRolledBack?.();
       setNotice(
         res.unchanged
           ? `${rev.raw_model_id} 当前线上配置与目标版本一致，无需重复发布`

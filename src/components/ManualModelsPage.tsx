@@ -1,28 +1,38 @@
 import { Plus, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { adminApi } from '../api';
-import type { AdminModelItem, AdminPlatformDefaultItem } from '../types';
 import { catalogErrorMessage, CreateModelModal } from './CreateModelModal';
 import { ModelTableWorkspace } from './ModelTableWorkspace';
 import { ModelJsonMenu } from './ModelJsonMenu';
-import { EMPTY_TEMPLATE_LIBRARY } from './mediaProtocols';
+import { useModelWorkspaceStore } from './modelWorkspaceStore';
+import type { ModelWorkspaceStore } from './modelWorkspaceStore';
 
 interface ManualModelsPageProps {
   initialSearch?: string;
   onJumpToOneLink?: (query: string) => void;
   onOpenRevisions?: (rawModelId: string) => void;
+  workspace?: ModelWorkspaceStore;
 }
 
 export function ManualModelsPage({
   initialSearch = '',
   onJumpToOneLink,
   onOpenRevisions,
+  workspace,
 }: ManualModelsPageProps) {
-  const [allModels, setAllModels] = useState<AdminModelItem[]>([]);
-  const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
-  const [{ items: templates, drivers, categories, mediaProtocols }, setLibrary] =
-    useState(EMPTY_TEMPLATE_LIBRARY);
-  const [loading, setLoading] = useState(true);
+  const fallbackWorkspace = useModelWorkspaceStore();
+  const store = workspace ?? fallbackWorkspace;
+  const {
+    isLoaded,
+    ensureModels,
+    refreshModels,
+    ensureTemplates,
+    refreshTemplates,
+    invalidateCandidates,
+  } = store;
+  const allModels = store.models?.items ?? [];
+  const platformDefaults = store.models?.platformDefaults ?? null;
+  const { items: templates, drivers, categories, mediaProtocols } = store.templates;
+  const [loading, setLoading] = useState(() => !(store.modelsLoaded && store.templatesLoaded));
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [fullCatalogError, setFullCatalogError] = useState<string | null>(null);
@@ -30,31 +40,43 @@ export function ManualModelsPage({
   const [editingModelId, setEditingModelId] = useState<string | null>(null);
   const catalogRequest = useRef(0);
 
-  const loadTemplates = useCallback(async () => {
-    setLibrary(await adminApi.listTemplates());
-  }, []);
+  const loadTemplates = useCallback(
+    async (force = true) => {
+      await (force ? refreshTemplates() : ensureTemplates());
+    },
+    [ensureTemplates, refreshTemplates],
+  );
 
-  const loadAll = useCallback(async () => {
-    const request = ++catalogRequest.current;
-    setLoading(true);
-    setError(null);
-    const [modelsRes, tplRes] = await Promise.allSettled([adminApi.listModels(), loadTemplates()]);
-    if (request !== catalogRequest.current) return;
-    if (modelsRes.status === 'fulfilled') {
-      setAllModels(modelsRes.value.items);
-      setPlatformDefaults(modelsRes.value.platformDefaults ?? null);
-      setFullCatalogError(null);
-    } else {
-      setFullCatalogError(catalogErrorMessage(modelsRes.reason, '加载手动模型列表失败'));
-    }
-    if (tplRes.status === 'rejected' && modelsRes.status === 'fulfilled') {
-      setError((prev) => prev ?? catalogErrorMessage(tplRes.reason, '加载快捷模板失败'));
-    }
-    setLoading(false);
-  }, [loadTemplates]);
+  const loadAll = useCallback(
+    async (force = true) => {
+      if (!force && isLoaded('models') && isLoaded('templates')) return;
+      if (force) invalidateCandidates();
+      const request = ++catalogRequest.current;
+      setLoading(true);
+      setError(null);
+      const [modelsRes, tplRes] = await Promise.allSettled([
+        force ? refreshModels() : ensureModels(),
+        loadTemplates(force),
+      ]);
+      if (request !== catalogRequest.current) return;
+      if (modelsRes.status === 'fulfilled') {
+        setFullCatalogError(null);
+      } else {
+        setFullCatalogError(catalogErrorMessage(modelsRes.reason, '加载手动模型列表失败'));
+      }
+      if (tplRes.status === 'rejected' && modelsRes.status === 'fulfilled') {
+        setError((prev) => prev ?? catalogErrorMessage(tplRes.reason, '加载快捷模板失败'));
+      }
+      setLoading(false);
+    },
+    [ensureModels, invalidateCandidates, isLoaded, loadTemplates, refreshModels],
+  );
+
+  const refreshAll = useCallback(() => loadAll(true), [loadAll]);
+  const refreshTemplatesOnly = useCallback(() => loadTemplates(true), [loadTemplates]);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
 
   const manualModels = allModels.filter((item) => item.originSource === 'admin-manual');
@@ -129,8 +151,8 @@ export function ManualModelsPage({
         initialSearch={initialSearch}
         editingModelId={editingModelId}
         onEditingModelIdChange={setEditingModelId}
-        onRefreshAll={loadAll}
-        onRefreshTemplates={loadTemplates}
+        onRefreshAll={refreshAll}
+        onRefreshTemplates={refreshTemplatesOnly}
         onNotice={(msg) => {
           setNotice(msg);
           setError(null);

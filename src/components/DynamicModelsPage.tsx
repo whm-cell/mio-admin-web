@@ -1,13 +1,10 @@
 import { AlertCircle, ArrowDown, ArrowUp, Check, History, RefreshCw, X } from 'lucide-react';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { adminApi, ApiClientError } from '../api';
-import type {
-  AdminDynamicSceneView,
-  AdminModelItem,
-  AdminPlatformDefaultItem,
-  PlatformDefaultUsage,
-} from '../types';
+import type { AdminDynamicSceneView, PlatformDefaultUsage } from '../types';
 import { catalogErrorMessage } from './CreateModelModal';
+import { useModelWorkspaceStore } from './modelWorkspaceStore';
+import type { ModelWorkspaceStore } from './modelWorkspaceStore';
 import { PlatformDefaultsCard } from './PlatformDefaultsCard';
 import {
   SceneModelPicker,
@@ -23,6 +20,7 @@ const MAX_FALLBACKS = 5;
 
 interface DynamicModelsPageProps {
   onOpenRevisions?: (targetId: string) => void;
+  workspace?: ModelWorkspaceStore;
 }
 
 type SceneDraft = Pick<AdminDynamicSceneView, 'enabled' | 'primaryModelId' | 'fallbackModelIds'>;
@@ -415,47 +413,65 @@ function SceneBindingCard({
   );
 }
 
-export function DynamicModelsPage({ onOpenRevisions }: DynamicModelsPageProps) {
-  const [scenes, setScenes] = useState<AdminDynamicSceneView[]>([]);
-  const [allModels, setAllModels] = useState<AdminModelItem[] | null>(null);
-  const [sceneModels, setSceneModels] = useState<SceneCatalog | null>(null);
-  const [platformDefaults, setPlatformDefaults] = useState<AdminPlatformDefaultItem[] | null>(null);
-  const [loading, setLoading] = useState(true);
+export function DynamicModelsPage({ onOpenRevisions, workspace }: DynamicModelsPageProps) {
+  const fallbackWorkspace = useModelWorkspaceStore();
+  const store = workspace ?? fallbackWorkspace;
+  const {
+    isLoaded,
+    hasDynamicScenes,
+    loadDynamicScenes,
+    ensureModels,
+    refreshModels,
+    setPlatformDefaults,
+    updateDynamicScene,
+  } = store;
+  const scenes = store.dynamicScenes;
+  const allModels = store.models?.items ?? null;
+  const platformDefaults = store.models?.platformDefaults ?? null;
+  const [pickerCatalog, setPickerCatalog] = useState<SceneCatalog | null>(null);
+  const sceneModels = useMemo(
+    () => pickerCatalog ?? (allModels ? sceneCatalog(allModels) : null),
+    [allModels, pickerCatalog],
+  );
+  const [loading, setLoading] = useState(() => !(store.dynamicScenesLoaded && store.modelsLoaded));
   const [error, setError] = useState<string | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
   const [savingDefault, setSavingDefault] = useState(false);
   const [defaultError, setDefaultError] = useState<string | null>(null);
 
-  const loadAll = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    setCatalogError(null);
-    const [scenesResult, modelsResult] = await Promise.allSettled([
-      adminApi.listDynamicModels(),
-      adminApi.listModels(),
-    ]);
-    if (scenesResult.status === 'fulfilled') {
-      // 首次可单独展示场景，刷新目录失败时保留原场景和对应的未保存草稿。
-      setScenes((current) =>
-        modelsResult.status === 'rejected' && current.length > 0
-          ? current
-          : scenesResult.value.items,
-      );
-    } else {
-      setError(sceneErrorMessage(scenesResult.reason, '加载垂直业务配置失败'));
-    }
-    if (modelsResult.status === 'fulfilled') {
-      setAllModels(modelsResult.value.items);
-      setSceneModels(sceneCatalog(modelsResult.value.items));
-      setPlatformDefaults(modelsResult.value.platformDefaults ?? null);
-    } else {
-      setCatalogError(catalogErrorMessage(modelsResult.reason, '加载模型目录失败'));
-    }
-    setLoading(false);
-  }, []);
+  const loadAll = useCallback(
+    async (force = true) => {
+      if (!force && isLoaded('dynamicScenes') && isLoaded('models')) return;
+      setLoading(true);
+      setError(null);
+      setCatalogError(null);
+      const hadScenes = hasDynamicScenes();
+      const [scenesResult, modelsResult] = await Promise.allSettled([
+        loadDynamicScenes({ force, deferCommit: force && hadScenes }),
+        force ? refreshModels() : ensureModels(),
+      ]);
+      if (scenesResult.status === 'fulfilled') {
+        // 首次可单独展示场景，刷新目录失败时保留原场景和对应的未保存草稿。
+        if (!(modelsResult.status === 'rejected' && hadScenes)) {
+          scenesResult.value.commit();
+        }
+      } else {
+        setError(sceneErrorMessage(scenesResult.reason, '加载垂直业务配置失败'));
+      }
+      if (modelsResult.status === 'fulfilled') {
+        setPickerCatalog(null);
+      } else {
+        setCatalogError(catalogErrorMessage(modelsResult.reason, '加载模型目录失败'));
+      }
+      setLoading(false);
+    },
+    [ensureModels, hasDynamicScenes, isLoaded, loadDynamicScenes, refreshModels],
+  );
+
+  const refreshAll = useCallback(() => loadAll(true), [loadAll]);
 
   useEffect(() => {
-    void loadAll();
+    void loadAll(false);
   }, [loadAll]);
 
   const handleDefaultChange = async (usage: PlatformDefaultUsage, rawModelId: string | null) => {
@@ -528,14 +544,10 @@ export function DynamicModelsPage({ onOpenRevisions }: DynamicModelsPageProps) {
                 key={scene.sceneKey}
                 scene={scene}
                 models={sceneModels}
-                onLoaded={setSceneModels}
+                onLoaded={setPickerCatalog}
                 refreshing={loading}
-                onSaved={(updated) =>
-                  setScenes((prev) =>
-                    prev.map((item) => (item.sceneKey === updated.sceneKey ? updated : item)),
-                  )
-                }
-                onRefresh={loadAll}
+                onSaved={updateDynamicScene}
+                onRefresh={refreshAll}
                 onOpenRevisions={onOpenRevisions}
               />
             ))}
