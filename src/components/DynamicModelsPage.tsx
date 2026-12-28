@@ -14,7 +14,7 @@ import {
   sceneErrorMessage,
   useSceneModelPicker,
 } from './SceneImageModelPicker';
-import type { SceneCatalog } from './SceneImageModelPicker';
+import type { SceneCatalog, SceneDomain } from './SceneImageModelPicker';
 
 const MAX_FALLBACKS = 5;
 
@@ -54,7 +54,8 @@ function HelpTip({ text }: { text: string }) {
 }
 
 interface SceneModelFieldsProps {
-  scene: Pick<AdminDynamicSceneView, 'sceneKey' | 'label' | 'modelStates' | 'domain'>;
+  scene: Pick<AdminDynamicSceneView, 'sceneKey' | 'label' | 'modelStates'>;
+  domain: SceneDomain;
   draft: SceneDraft;
   models: SceneCatalog | null;
   onLoaded: (models: SceneCatalog) => void;
@@ -64,13 +65,13 @@ interface SceneModelFieldsProps {
 
 function SceneModelFields({
   scene,
+  domain,
   draft,
   models,
   onLoaded,
   disabled,
   onChange,
 }: SceneModelFieldsProps) {
-  const domain = scene.domain === 'video' ? 'video' : 'image';
   const { picker, open, close } = useSceneModelPicker(domain, onLoaded);
   const { primaryModelId, fallbackModelIds } = draft;
   const primaryAction = primaryModelId ? '更换模型' : `选择${sceneModelKind[domain]}模型`;
@@ -274,6 +275,8 @@ function SceneBindingCard({
     setError(null);
   }, [scene]);
 
+  const { domain } = scene;
+  const supported = domain === 'image' || domain === 'video' || domain === 'chat';
   const dirty = isDraftDirty(scene, draft);
   const missingPrimaryWhileEnabled = draft.enabled && !draft.primaryModelId;
 
@@ -344,7 +347,7 @@ function SceneBindingCard({
               type="checkbox"
               aria-label={`启用 ${scene.label}`}
               checked={draft.enabled}
-              disabled={saving || refreshing}
+              disabled={!supported || saving || refreshing}
               onChange={(event) => edit({ ...draft, enabled: event.target.checked })}
               className="h-4 w-4 rounded border-slate-300 text-indigo-600"
             />
@@ -375,14 +378,19 @@ function SceneBindingCard({
         </div>
       )}
 
-      <SceneModelFields
-        scene={scene}
-        draft={draft}
-        models={models}
-        onLoaded={onLoaded}
-        disabled={saving || refreshing}
-        onChange={edit}
-      />
+      {supported ? (
+        <SceneModelFields
+          scene={scene}
+          domain={domain}
+          draft={draft}
+          models={models}
+          onLoaded={onLoaded}
+          disabled={saving || refreshing}
+          onChange={edit}
+        />
+      ) : (
+        <p className="px-4 py-3 text-slate-500">暂不支持配置此类场景。</p>
+      )}
 
       {/* Dirty-only Save Bar */}
       {(dirty || saving) && (
@@ -508,7 +516,7 @@ export function DynamicModelsPage({ onOpenRevisions, workspace }: DynamicModelsP
               垂直业务场景{' '}
               <span className="text-slate-400 font-normal tabular-nums">({scenes.length})</span>
             </h2>
-            <HelpTip text="可选择已启用对应图片或视频路由的公开或隐藏模型。场景未启用或没有可用模型时不会回退到平台默认模型。" />
+            <HelpTip text="公开或隐藏模型均可选，需启用对应的图片、视频或支持图片输入的对话路由。场景未启用或没有可用模型时不会回退到平台默认模型。" />
           </div>
           <button
             type="button"

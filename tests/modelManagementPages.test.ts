@@ -16,6 +16,15 @@ import {
   makeModel,
   onelinkModel,
   hiddenManualModel,
+  smartUpscaleScene,
+  unavailableBinding,
+  videoOnlyModel,
+  hiddenVideoModel,
+  videoModels,
+  visionScene,
+  visionModels,
+  unavailableVisionScene,
+  voiceScene,
   sampleTemplate,
   templatesResponse,
   json,
@@ -23,36 +32,6 @@ import {
 } from './modelFixtures';
 
 afterEach(() => vi.unstubAllGlobals());
-
-const smartUpscaleScene: AdminDynamicSceneView = {
-  sceneKey: 'image.smart_upscale',
-  label: '智能超清',
-  domain: 'image',
-  requiredOperation: 'image.generate',
-  consumerStatus: 'pending_consumer',
-  description: '用于图像智能超清的专用主模型与有序降级链配置。',
-  enabled: false,
-  revision: 0,
-  primaryModelId: null,
-  fallbackModelIds: [],
-  modelStates: [],
-  updatedBy: null,
-  updatedAt: null,
-};
-
-const videoOnlyModel = makeModel({
-  rawModelId: 'video-only',
-  category: 'video',
-  imageRoute: null,
-  imageRouteMeta: null,
-  videoRouteMeta: {
-    enabled: true,
-    declarationVersion: 1,
-    driver: 'fixture-motion',
-    vendor: 'fixture-provider',
-    updatedAt: timestamp,
-  },
-});
 
 const probeStatus: ProbeStatus = {
   hasSavedKey: true,
@@ -104,9 +83,38 @@ async function scenePage(scene: AdminDynamicSceneView, initialModels: AdminModel
     fire(option(id), 'onClick');
     expect(renderToStaticMarkup(view())).not.toContain('<dialog');
   };
+  async function saveAfterMismatch(primaryModelId: string, fallbackModelIds: string[]) {
+    const selection = { enabled: true, primaryModelId, fallbackModelIds };
+    const item = { ...scene, ...selection, revision: scene.revision + 1 };
+    fetchMock
+      .mockResolvedValueOnce(json({ error: { code: 'SCENE_MODEL_CAPABILITY_MISMATCH' } }, 409))
+      .mockResolvedValueOnce(json({ item }));
+    fire(button(card(), '保存场景配置'), 'onClick');
+    await vi.waitFor(() => expect(textContent(card())).toContain('模型路由不支持该场景所需能力'));
+    fire(button(card(), '保存场景配置'), 'onClick');
+    const [url, init] = fetchMock.mock.calls.at(-1)!;
+    expect(url).toBe(`/api/v1/admin/dynamic-models/${scene.sceneKey}`);
+    expect(init?.method).toBe('PUT');
+    expect(JSON.parse(String(init?.body))).toEqual({
+      expectedRevision: scene.revision,
+      ...selection,
+    });
+    await vi.waitFor(() => expect(textContent(card())).toContain('已保存'));
+    expect(textContent(card())).not.toContain('保存场景配置');
+  }
   view();
   await vi.waitFor(() => expect(textContent(card())).toContain(scene.label));
-  return { view, card, control, picker, option, choose, fetchMock, onOpenRevisions };
+  return {
+    view,
+    card,
+    control,
+    picker,
+    option,
+    choose,
+    saveAfterMismatch,
+    fetchMock,
+    onOpenRevisions,
+  };
 }
 
 describe('scene selection', () => {
@@ -124,33 +132,19 @@ describe('scene selection', () => {
       description: '按优先级选择视频模型',
       revision: 3,
     };
-    const route = videoOnlyModel.videoRouteMeta!;
-    const hidden = makeModel({
-      rawModelId: 'internal-motion',
-      displayLabel: '内部视频',
-      category: null,
-      originSource: 'admin-manual',
-      policy: { ...hiddenManualModel.policy, displayLabel: '内部视频' },
-      videoRouteMeta: { ...route, driver: 'fixture-edit', runtimeAvailable: true },
-    });
-    const items = [
-      onelinkModel,
-      hidden,
-      videoOnlyModel,
-      makeModel({ rawModelId: 'offline', videoRouteMeta: { ...route, enabled: false } }),
-      makeModel({ rawModelId: 'pending', videoRouteMeta: { ...route, runtimeAvailable: false } }),
-    ];
     const ui = await scenePage(scene, []);
-    ui.fetchMock.mockImplementation(async () => json({ items }));
+    ui.fetchMock.mockImplementation(async () => json({ items: videoModels }));
     fire(ui.control(`${label} 选择视频模型`), 'onClick');
-    await vi.waitFor(() => expect(ui.option(hidden.rawModelId).props.disabled).toBe(false));
+    await vi.waitFor(() =>
+      expect(ui.option(hiddenVideoModel.rawModelId).props.disabled).toBe(false),
+    );
     const list = textContent(ui.picker());
     expect(list).toContain('手动 · 隐藏 · fixture-edit');
     expect(list).toContain(videoOnlyModel.rawModelId);
     expect(list).not.toMatch(/图片模型|Seedream|offline|pending|volcengine-ark-images/);
     fire(ui.control('搜索视频模型'), 'onChange', { target: { value: 'FIXTURE-EDIT' } });
     expect(textContent(ui.picker())).not.toContain(videoOnlyModel.rawModelId);
-    await ui.choose(hidden.rawModelId);
+    await ui.choose(hiddenVideoModel.rawModelId);
     expect(textContent(ui.control(`${label} 更换模型`))).toContain('fixture-edit');
     fire(ui.control(`启用 ${label}`), 'onChange', { target: { checked: true } });
     fire(button(ui.card(), '+ 添加降级模型'), 'onClick');
@@ -159,25 +153,45 @@ describe('scene selection', () => {
     await ui.choose(videoOnlyModel.rawModelId);
     expect(textContent(ui.card())).not.toContain('未配置图片路由');
 
-    const selection = {
-      enabled: true,
-      primaryModelId: hidden.rawModelId,
-      fallbackModelIds: [videoOnlyModel.rawModelId],
-    };
-    ui.fetchMock
-      .mockResolvedValueOnce(json({ error: { code: 'SCENE_MODEL_CAPABILITY_MISMATCH' } }, 409))
-      .mockResolvedValueOnce(json({ item: { ...scene, ...selection, revision: 4 } }));
-    fire(button(ui.card(), '保存场景配置'), 'onClick');
-    await vi.waitFor(() =>
-      expect(textContent(ui.card())).toContain('模型路由不支持该场景所需能力'),
+    await ui.saveAfterMismatch(hiddenVideoModel.rawModelId, [videoOnlyModel.rawModelId]);
+  });
+
+  it('filters chat.vision_understand and saves a hidden primary with a public fallback', async () => {
+    const ui = await scenePage(visionScene, []);
+    ui.fetchMock.mockImplementation(async () => json({ items: visionModels }));
+    fire(ui.control('视觉理解 选择视觉理解模型'), 'onClick');
+    await vi.waitFor(() => expect(ui.option('hidden-vision').props.disabled).toBe(false));
+    expect(textContent(ui.picker())).toContain('选择视觉理解模型');
+    expect(textContent(ui.option('hidden-vision'))).toContain('隐藏');
+    expect(textContent(ui.picker())).not.toMatch(
+      /text-only|low-output|png-only|disabled-chat|Seedream|video-only/,
     );
-    fire(button(ui.card(), '保存场景配置'), 'onClick');
-    const [url, init] = ui.fetchMock.mock.calls.at(-1)!;
-    expect(url).toBe(`/api/v1/admin/dynamic-models/${sceneKey}`);
-    expect(init?.method).toBe('PUT');
-    expect(JSON.parse(String(init?.body))).toEqual({ expectedRevision: 3, ...selection });
-    await vi.waitFor(() => expect(textContent(ui.card())).toContain('已保存'));
-    expect(textContent(ui.card())).not.toContain('保存场景配置');
+    fire(ui.control('搜索视觉理解模型'), 'onChange', { target: { value: 'text-only' } });
+    expect(textContent(ui.picker())).toContain('没有匹配的视觉理解模型');
+    fire(ui.control('搜索视觉理解模型'), 'onChange', { target: { value: 'hidden' } });
+    await ui.choose('hidden-vision');
+    fire(ui.control('启用 视觉理解'), 'onChange', { target: { checked: true } });
+    fire(button(ui.card(), '+ 添加降级模型'), 'onClick');
+    await vi.waitFor(() => expect(ui.option('public-vision').props.disabled).toBe(false));
+    expect(textContent(ui.option('public-vision'))).toContain('公开');
+    expect(textContent(ui.picker())).not.toContain('hidden-vision');
+    await ui.choose('public-vision');
+    expect(ui.fetchMock).toHaveBeenCalledTimes(4);
+    await ui.saveAfterMismatch('hidden-vision', ['public-vision']);
+  });
+
+  it('explains unavailable vision bindings on the primary and fallback labels', async () => {
+    const ui = await scenePage(unavailableVisionScene, visionModels);
+    expect(textContent(ui.control('视觉理解 更换模型'))).toContain('未启用图片输入能力');
+    expect(textContent(ui.card())).toMatch(/最大输出不足.*不支持 JPEG.*路由已停用/);
+    expect(textContent(ui.card())).toContain('场景模型不可用，请检查模型路由');
+  });
+
+  it('keeps unsupported scene domains read-only', async () => {
+    const ui = await scenePage(voiceScene, [onelinkModel]);
+    expect(ui.control('启用 配音').props.disabled).toBe(true);
+    expect(textContent(ui.card())).toContain('暂不支持配置此类场景');
+    expect(textContent(ui.card())).not.toContain('选择图片模型');
   });
 
   it('refreshes every picker from enabled image routes, searches locally and saves the ordered chain', async () => {
@@ -413,17 +427,7 @@ describe('scene publishing', () => {
       revision: 7,
       primaryModelId: 'missing',
       fallbackModelIds: [onelinkModel.rawModelId, 'disabled'],
-      modelStates: [
-        {
-          rawModelId: 'missing',
-          displayLabel: null,
-          originSource: null,
-          userVisible: false,
-          inLatestProbe: false,
-          status: 'unavailable',
-          reason: 'MODEL_NOT_FOUND',
-        },
-      ],
+      modelStates: [unavailableBinding('missing', 'MODEL_NOT_FOUND')],
     };
     const disabled = makeModel({
       rawModelId: 'disabled',

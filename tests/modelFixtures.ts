@@ -1,7 +1,13 @@
 import { HookFrame } from './componentHarness';
 import { vi } from 'vitest';
 import { ModelTableWorkspace } from '../src/components/ModelTableWorkspace';
-import type { AdminModelItem, RouteTemplateItem, TemplatesListResponse } from '../src/types';
+import type {
+  AdminDynamicSceneModelState,
+  AdminDynamicSceneView,
+  AdminModelItem,
+  RouteTemplateItem,
+  TemplatesListResponse,
+} from '../src/types';
 export const timestamp = '2026-12-07T12:00:00.000Z';
 
 export function makeModel(
@@ -168,6 +174,132 @@ export function makeChatModel(
     },
   });
 }
+
+export const smartUpscaleScene: AdminDynamicSceneView = {
+  sceneKey: 'image.smart_upscale',
+  label: '智能超清',
+  domain: 'image',
+  requiredOperation: 'image.generate',
+  consumerStatus: 'pending_consumer',
+  description: '用于图像智能超清的专用主模型与有序降级链配置。',
+  enabled: false,
+  revision: 0,
+  primaryModelId: null,
+  fallbackModelIds: [],
+  modelStates: [],
+  updatedBy: null,
+  updatedAt: null,
+};
+
+export function unavailableBinding(
+  rawModelId: string,
+  reason: string,
+): AdminDynamicSceneModelState {
+  return {
+    rawModelId,
+    displayLabel: null,
+    originSource: null,
+    userVisible: false,
+    inLatestProbe: false,
+    status: 'unavailable',
+    reason,
+  };
+}
+
+export const videoOnlyModel = makeModel({
+  rawModelId: 'video-only',
+  category: 'video',
+  imageRoute: null,
+  imageRouteMeta: null,
+  videoRouteMeta: {
+    enabled: true,
+    declarationVersion: 1,
+    driver: 'fixture-motion',
+    vendor: 'fixture-provider',
+    updatedAt: timestamp,
+  },
+});
+
+const videoRoute = videoOnlyModel.videoRouteMeta!;
+export const hiddenVideoModel = makeModel({
+  rawModelId: 'internal-motion',
+  displayLabel: '内部视频',
+  category: null,
+  originSource: 'admin-manual',
+  policy: { ...hiddenManualModel.policy, displayLabel: '内部视频' },
+  videoRouteMeta: { ...videoRoute, driver: 'fixture-edit', runtimeAvailable: true },
+});
+
+export const videoModels = [
+  onelinkModel,
+  hiddenVideoModel,
+  videoOnlyModel,
+  makeModel({ rawModelId: 'offline', videoRouteMeta: { ...videoRoute, enabled: false } }),
+  makeModel({ rawModelId: 'pending', videoRouteMeta: { ...videoRoute, runtimeAvailable: false } }),
+];
+
+export const visionScene: AdminDynamicSceneView = {
+  ...smartUpscaleScene,
+  sceneKey: 'chat.vision_understand',
+  label: '视觉理解',
+  domain: 'chat',
+  requiredOperation: 'chat',
+  consumerStatus: 'active',
+  description: '图片编辑功能的视觉定位与理解模型及降级链',
+  revision: 6,
+};
+
+export const unavailableVisionScene: AdminDynamicSceneView = {
+  ...visionScene,
+  primaryModelId: 'text-only',
+  fallbackModelIds: ['low-output', 'png-only', 'disabled-chat', 'missing-chat'],
+  modelStates: [
+    unavailableBinding('text-only', 'SCENE_MODEL_CAPABILITY_MISMATCH'),
+    unavailableBinding('low-output', 'SCENE_MODEL_CAPABILITY_MISMATCH'),
+    unavailableBinding('png-only', 'SCENE_MODEL_CAPABILITY_MISMATCH'),
+    unavailableBinding('disabled-chat', 'MODEL_ROUTE_DISABLED'),
+    unavailableBinding('missing-chat', 'SCENE_MODEL_UNAVAILABLE'),
+  ],
+};
+
+export const voiceScene: AdminDynamicSceneView = {
+  ...smartUpscaleScene,
+  sceneKey: 'voice.test',
+  label: '配音',
+  domain: 'voice',
+  requiredOperation: 'audio.tts',
+  description: '配音模型配置',
+};
+
+function visionModel(rawModelId: string, metadata: Record<string, unknown>) {
+  const item = makeChatModel(rawModelId, {
+    inputModalities: ['text', 'image'],
+    contextWindow: undefined,
+    ...metadata,
+  });
+  return {
+    ...item,
+    chatRoute: { ...item.chatRoute, enabled: true },
+    chatRouteMeta: { ...item.chatRouteMeta!, enabled: true },
+  };
+}
+
+export const visionModels = [
+  {
+    ...visionModel('hidden-vision', {
+      maxOutputTokens: 512,
+      allowedInputImageTypes: ['image/jpeg'],
+    }),
+    policy: { ...onelinkModel.policy, userVisible: false },
+  },
+  visionModel('public-vision', { maxOutputTokens: undefined }),
+  visionModel('text-only', { inputModalities: ['text'] }),
+  visionModel('low-output', { maxOutputTokens: 511 }),
+  visionModel('png-only', { allowedInputImageTypes: ['image/png'] }),
+  makeChatModel('disabled-chat', { inputModalities: ['text', 'image'] }),
+  onelinkModel,
+  videoOnlyModel,
+];
 
 export function specsWorkspace(items: AdminModelItem[], page = { loading: false }) {
   const frame = new HookFrame();

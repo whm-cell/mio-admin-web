@@ -3,10 +3,11 @@ import { useRef, useState } from 'react';
 import { adminApi, ApiClientError } from '../api';
 import type { AdminDynamicSceneModelState, AdminModelItem } from '../types';
 import { catalogErrorMessage, useCatalogDialog } from './CreateModelModal';
+import { chatSupportsVision, readChatCapabilities } from './inputMediaFormats';
 
-type SceneDomain = 'image' | 'video';
+export type SceneDomain = 'image' | 'video' | 'chat';
 
-export const sceneModelKind = { image: '图片', video: '视频' } as const;
+export const sceneModelKind = { image: '图片', video: '视频', chat: '视觉理解' } as const;
 
 type SceneModel = Pick<
   AdminModelItem,
@@ -15,6 +16,10 @@ type SceneModel = Pick<
   userVisible: boolean;
   image: AdminModelItem['imageRouteMeta'];
   video: AdminModelItem['videoRouteMeta'];
+  chat: AdminModelItem['chatRouteMeta'];
+  chatSupportsVision: boolean;
+  chatMaxOutputTokens: number | null;
+  chatSupportsJpeg: boolean;
   upstreamMissing: boolean;
 };
 
@@ -24,6 +29,8 @@ export function sceneCatalog(items: AdminModelItem[]): SceneCatalog {
   const models = new Map<string, SceneModel>();
   for (const item of items) {
     const { rawModelId, displayLabel, originSource, vendorLabel, imageRouteMeta } = item;
+    const capabilities = readChatCapabilities(item.chatRoute ?? {});
+    const { maxOutputTokens, allowedInputImageTypes } = capabilities;
     models.set(rawModelId, {
       rawModelId,
       displayLabel,
@@ -32,6 +39,12 @@ export function sceneCatalog(items: AdminModelItem[]): SceneCatalog {
       userVisible: item.policy.userVisible,
       image: imageRouteMeta,
       video: item.videoRouteMeta,
+      chat: item.chatRouteMeta,
+      chatSupportsVision: chatSupportsVision(capabilities),
+      chatMaxOutputTokens: typeof maxOutputTokens === 'number' ? maxOutputTokens : null,
+      chatSupportsJpeg:
+        allowedInputImageTypes == null ||
+        (Array.isArray(allowedInputImageTypes) && allowedInputImageTypes.includes('image/jpeg')),
       upstreamMissing:
         originSource !== 'admin-manual' && item.inBenchmarkCatalog && !item.inLatestProbe,
     });
@@ -46,6 +59,7 @@ const issueLabels: Record<string, string> = {
   ADAPTER_PENDING: '路由未就绪',
   MODEL_CONTEXT_WINDOW_REQUIRED: '缺少上下文窗口配置',
   MODEL_MAX_OUTPUT_TOKENS_REQUIRED: '缺少最大输出配置',
+  SCENE_MODEL_UNAVAILABLE: '场景模型不可用，请检查模型路由',
   SCENE_MODEL_CAPABILITY_MISMATCH: '模型路由不支持该场景所需能力',
 };
 
@@ -68,14 +82,22 @@ interface ModelLabelProps {
 function modelIssue(
   domain: SceneDomain,
   model: ModelLabelProps['model'],
-  saved: ModelLabelProps['saved'],
+  saved?: ModelLabelProps['saved'],
 ) {
-  if (saved?.status === 'unavailable') return issueLabels[saved.reason ?? ''] ?? '当前不可用';
-  if (!model) return;
+  const savedIssue =
+    saved?.status === 'unavailable' ? (issueLabels[saved.reason ?? ''] ?? '当前不可用') : undefined;
+  if (!model || (domain !== 'chat' && savedIssue)) return savedIssue;
   const route = model[domain];
-  if (!route) return `未配置${sceneModelKind[domain]}路由`;
-  if (!route.enabled) return '路由已停用';
-  if (domain === 'video' && route.runtimeAvailable === false) return '路由未就绪';
+  if (!route) return domain === 'chat' ? '未配置对话路由' : `未配置${sceneModelKind[domain]}路由`;
+  if (route.enabled !== true) return issueLabels.MODEL_ROUTE_DISABLED;
+  if (domain === 'video' && model.video?.runtimeAvailable === false)
+    return issueLabels.ADAPTER_PENDING;
+  if (domain === 'chat') {
+    if (!model.chatSupportsVision) return '未启用图片输入能力';
+    if ((model.chatMaxOutputTokens ?? 1024) < 512) return '最大输出不足 512 个 Token';
+    if (!model.chatSupportsJpeg) return '不支持 JPEG 图片输入';
+  }
+  return savedIssue;
 }
 
 export function SceneModelLabel({ domain, id, model, saved }: ModelLabelProps) {
@@ -176,14 +198,9 @@ export function SceneModelPicker({
   const dialog = useCatalogDialog(titleId, onClose, false, 'max-w-lg');
   const keyword = query.trim().toLowerCase();
   const matches = Array.from(models?.values() ?? []).filter((item) => {
-    const route = item[domain];
-    return (
-      route?.enabled === true &&
-      (domain !== 'video' || route.runtimeAvailable !== false) &&
-      !excludedIds?.includes(item.rawModelId) &&
-      [item.displayLabel, item.rawModelId, item.vendorLabel, route.driver].some((field) =>
-        field?.toLowerCase().includes(keyword),
-      )
+    if (excludedIds?.includes(item.rawModelId) || modelIssue(domain, item)) return false;
+    return [item.displayLabel, item.rawModelId, item.vendorLabel, item[domain]?.driver].some(
+      (field) => field?.toLowerCase().includes(keyword),
     );
   });
 
@@ -212,7 +229,7 @@ export function SceneModelPicker({
         <input
           type="text"
           aria-label={`搜索${kind}模型`}
-          placeholder="搜索名称、模型 ID、厂商或驱动"
+          placeholder={`搜索${kind}模型的名称、ID、厂商或驱动`}
           value={query}
           onChange={(event) => setQuery(event.target.value)}
           className="w-full rounded-md border border-slate-300 px-3 py-2 outline-none focus:border-indigo-500"
