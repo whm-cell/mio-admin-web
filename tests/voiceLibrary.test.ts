@@ -3,10 +3,11 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HookFrame, allElements, button, element, fire, textContent } from './componentHarness';
 import { resolveInitialNav } from '../src/App';
-import { ApiClientError } from '../src/api';
+import { adminApi, ApiClientError } from '../src/api';
 import { VoiceLibraryPage } from '../src/components/VoiceLibraryPage';
+import { VoiceSyncDialog } from '../src/components/VoiceSyncDialog';
 import { voiceLibraryApi as api } from '../src/voiceLibrary';
-import type { Voice } from '../src/voiceLibrary';
+import type { Voice, VoiceSyncJob } from '../src/voiceLibrary';
 
 const voice: Voice = {
   id: 'v/1 ?',
@@ -23,6 +24,37 @@ const voice: Voice = {
   hasPreview: false,
   hasSample: false,
   updatedAt: '2026-12-18T02:00:00Z',
+};
+
+const filterOptions = {
+  languages: ['中文', '英语'],
+  accents: ['普通话', '美式'],
+  genders: ['女', '男'],
+  ages: ['青年', '中年'],
+  styles: ['播报', '对话'],
+  tags: ['新闻', '客服'],
+};
+
+const syncJob: VoiceSyncJob = {
+  id: 'sync/1',
+  scope: 'catalog',
+  status: 'running',
+  actorName: '管理员',
+  progress: { phase: 'catalog', processed: 2, total: 5 },
+  summary: {
+    catalogFetched: 2,
+    created: 1,
+    enriched: 1,
+    previewsBackfilled: 0,
+    samplesBackfilled: 0,
+    skipped: 0,
+    failed: 0,
+    errors: [],
+  },
+  errorCode: null,
+  errorMessage: null,
+  startedAt: '2026-12-18T02:00:00Z',
+  finishedAt: null,
 };
 
 afterEach(() => {
@@ -46,7 +78,10 @@ describe('official voice HTTP API', () => {
   );
 
   it('uses the admin session, unchanged import rows, encoded IDs and authenticated audio', async () => {
-    const request = vi.fn<typeof fetch>().mockImplementation(async () => Response.json(voice));
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ items: [voice], filterOptions }))
+      .mockImplementation(async () => Response.json(voice));
     vi.stubGlobal('fetch', request);
     const input = { name: voice.name, upstreamId: voice.upstreamId };
     const items = [input, null, input];
@@ -54,7 +89,7 @@ describe('official voice HTTP API', () => {
     const preview = { mp3Base64: 'SUQz' };
     const ids = [voice.id, 'second'];
     const signal = new AbortController().signal;
-    await api.list();
+    await expect(api.list()).resolves.toEqual({ items: [voice], filterOptions });
     await expect(api.create(input)).resolves.toEqual(voice);
     await api.importJson(items, true);
     await api.batch(ids, false);
@@ -112,14 +147,87 @@ describe('official voice HTTP API', () => {
       message: expect.stringContaining('已存在'),
     });
   });
+
+  it('surfaces probe and sync endpoint authorization and upstream failures', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi
+        .fn<typeof fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: 'ADMIN_UNAUTHORIZED' } }, { status: 401 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: 'ADMIN_UNAUTHORIZED' } }, { status: 401 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: 'ADMIN_UNAUTHORIZED' } }, { status: 401 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: 'SYNC_UNAVAILABLE' } }, { status: 503 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: 'SYNC_UNAVAILABLE' } }, { status: 503 }),
+        ),
+    );
+    await expect(adminApi.getProbeStatus()).rejects.toMatchObject({ status: 401 });
+    await expect(api.getLatestSync()).rejects.toMatchObject({ status: 401 });
+    await expect(api.getSyncJob(syncJob.id)).rejects.toMatchObject({ status: 401 });
+    await expect(api.getLatestSync()).rejects.toMatchObject({ status: 503 });
+    await expect(api.getSyncJob(syncJob.id)).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('uses the sync endpoints with the exact job envelope and encoded job IDs', async () => {
+    const request = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json({ job: syncJob }))
+      .mockResolvedValueOnce(Response.json({ job: { ...syncJob, scope: 'previews' } }))
+      .mockResolvedValueOnce(Response.json({ job: null }))
+      .mockResolvedValueOnce(Response.json({ job: syncJob }));
+    vi.stubGlobal('fetch', request);
+    const catalogInput = {
+      scope: 'catalog' as const,
+      apiKey: 'temporary-key',
+    };
+    const paidInput = {
+      scope: 'previews' as const,
+      modelId: 'tts-1',
+      maxVoices: 20,
+      previewText: '请开始播报',
+      voiceIds: [voice.id],
+      apiKey: 'temporary-key',
+      confirmPaidTts: true as const,
+    };
+    await expect(api.startSync(catalogInput)).resolves.toEqual({ job: syncJob });
+    await expect(api.startSync(paidInput)).resolves.toEqual({
+      job: { ...syncJob, scope: 'previews' },
+    });
+    await expect(api.getLatestSync()).resolves.toEqual({ job: null });
+    const signal = new AbortController().signal;
+    await expect(api.getSyncJob(syncJob.id, signal)).resolves.toEqual({ job: syncJob });
+    expect(
+      request.mock.calls.map(([url, init]) => [url, init?.method ?? 'GET', init?.body]),
+    ).toEqual([
+      ['/api/v1/admin/voice-library/sync', 'POST', JSON.stringify(catalogInput)],
+      ['/api/v1/admin/voice-library/sync', 'POST', JSON.stringify(paidInput)],
+      ['/api/v1/admin/voice-library/sync/latest', 'GET', undefined],
+      ['/api/v1/admin/voice-library/sync/sync%2F1', 'GET', undefined],
+    ]);
+    expect(request.mock.calls[2][1]).toMatchObject({ cache: 'no-store' });
+    expect(request.mock.calls[3][1]).toMatchObject({ cache: 'no-store', signal });
+  });
 });
 
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
-async function setup(items = [voice]) {
+async function setup(items = [voice], latestSyncError?: Error, listPending = false) {
   const frame = new HookFrame();
   const onSessionExpired = vi.fn();
   const render = () => frame.render(() => createElement(VoiceLibraryPage, { onSessionExpired }));
-  const list = vi.spyOn(api, 'list').mockResolvedValue({ items });
+  const list = vi.spyOn(api, 'list');
+  if (listPending) list.mockImplementation(() => new Promise(() => {}));
+  else list.mockResolvedValue({ items, filterOptions });
+  const latestSync = vi.spyOn(api, 'getLatestSync');
+  if (latestSyncError) latestSync.mockRejectedValue(latestSyncError);
+  else latestSync.mockResolvedValue({ job: null });
   const field = (label: string) => element(render(), (node) => node.props['aria-label'] === label);
   const change = (label: string, value: string | File | boolean) =>
     fire(field(label), 'onChange', {
@@ -159,6 +267,7 @@ describe('voice directory and publications', () => {
       id: String(i),
       name: '英语',
       upstreamId: `other-${i}`,
+      tags: [],
       published: true,
     }));
     const ui = await setup([...others, voice]);
@@ -176,6 +285,99 @@ describe('voice directory and publications', () => {
     ui.click('清空筛选');
     expect(ui.text()).toContain('共 26 条');
     expect(ui.list).toHaveBeenCalledOnce();
+  });
+
+  it('combines dynamic category filters, sample state, and clear-filter action', async () => {
+    const ui = await setup([
+      {
+        ...voice,
+        id: 'mandarin-female',
+        language: '中文',
+        accent: '普通话',
+        gender: '女',
+        age: '青年',
+        style: '播报',
+        tags: ['新闻'],
+        hasPreview: true,
+        hasSample: true,
+        description: '晨间新闻播报',
+      },
+      {
+        ...voice,
+        id: 'english-male',
+        name: '客服男声',
+        language: '英语',
+        accent: '美式',
+        gender: '男',
+        age: '中年',
+        style: '对话',
+        tags: ['客服'],
+        hasPreview: false,
+        hasSample: false,
+        description: '客服对话',
+      },
+    ]);
+    ui.change('语言', '中文');
+    ui.change('性别', '女');
+    ui.change('年龄', '青年');
+    ui.change('试听状态', 'with');
+    expect(ui.text()).toContain('共 1 条');
+    ui.click('更多筛选');
+    ui.change('口音', '普通话');
+    ui.change('风格', '播报');
+    ui.change('标签', '新闻');
+    ui.change('短样本状态', 'with');
+    expect(ui.text()).toContain('新闻女声');
+    ui.click('清空筛选');
+    expect(ui.text()).toContain('共 2 条');
+    expect(ui.field('语言').props.value).toBe('');
+  });
+
+  it('keeps active filters while a list refresh replaces the library data', async () => {
+    const first = { ...voice, language: '中文' };
+    const next = { ...voice, id: 'next', name: '刷新后音色', language: '中文' };
+    const ui = await setup([first]);
+    ui.change('语言', '中文');
+    ui.list.mockResolvedValueOnce({ items: [next], filterOptions });
+    ui.click('刷新');
+    ui.render();
+    await flush();
+    ui.render();
+    await flush();
+    ui.render();
+    expect(ui.field('语言').props.value).toBe('中文');
+    expect(ui.text()).toContain('刷新后音色');
+  });
+
+  it('surfaces latest sync lookup failures without hiding the library', async () => {
+    const ui = await setup([voice], new Error('sync status unavailable'));
+    expect(ui.text()).toContain('sync status unavailable');
+    expect(ui.text()).toContain(voice.name);
+  });
+
+  it('keeps list loading visible while latest sync lookup fails', async () => {
+    const ui = await setup([voice], new Error('sync status unavailable'), true);
+    expect(ui.text()).toContain('正在加载音色库');
+  });
+
+  it('searches descriptions and tags case-insensitively while keeping upstream IDs case-sensitive', async () => {
+    const searchable = {
+      ...voice,
+      id: 'searchable',
+      name: '可检索音色',
+      upstreamId: 'Up-42',
+      description: 'Morning Brief',
+      tags: ['Support Desk'],
+    };
+    const ui = await setup([searchable]);
+    ui.change('搜索名称或上游 ID', 'brief');
+    expect(ui.text()).toContain('可检索音色');
+    ui.change('搜索名称或上游 ID', 'SUPPORT');
+    expect(ui.text()).toContain('可检索音色');
+    ui.change('搜索名称或上游 ID', 'up-42');
+    expect(ui.text()).toContain('未找到符合条件');
+    ui.change('搜索名称或上游 ID', 'Up-42');
+    expect(ui.text()).toContain('可检索音色');
   });
 
   it('creates unpublished voices, guards against duplicate submits and retains rejected inputs', async () => {
@@ -203,7 +405,7 @@ describe('voice directory and publications', () => {
     expect(ui.field('上游 ID').props.value).toBe('News-A');
     ui.submit();
     await flush();
-    expect(ui.field('搜索名称或上游 ID').props.value).toBe('');
+    expect(ui.field('搜索名称或上游 ID').props.value).toBe('其他');
     expect(button(ui.render(), '上架').props.disabled).toBeFalsy();
     expect(ui.text()).toContain('当前未上架');
   });
@@ -215,7 +417,11 @@ describe('voice directory and publications', () => {
     expect(ui.field('上游 ID').props.readOnly).toBe(true);
     expect(button(ui.render(), '保存修改').props.disabled).toBe(true);
     expect(ui.text()).not.toContain('核验依据');
-    ui.change('语言', '');
+    const languageFields = allElements(ui.render()).filter(
+      (node) => node.props['aria-label'] === '语言',
+    );
+    expect(languageFields).toHaveLength(2);
+    fire(languageFields[1], 'onChange', { target: { value: '' } });
     ui.change('音色名称', '新名');
     ui.change('标签', '');
     ui.submit();
@@ -253,6 +459,7 @@ describe('voice directory and publications', () => {
       id: String(i),
       name: '英语',
       upstreamId: `other-${i}`,
+      tags: [],
     }));
     const ui = await setup([...others, voice]);
     const batch = vi.spyOn(api, 'batch').mockResolvedValue({ updated: 2 });
@@ -283,12 +490,13 @@ describe('voice directory and publications', () => {
       ...voice,
       id: `00000000-0000-4000-a000-${String(i).padStart(12, '0')}`,
       upstreamId: `news-${i}`,
+      tags: [],
       published: true,
     }));
     const ui = await setup([
       ...matches,
       voice,
-      { ...voice, id: 'excluded', name: '诗歌', upstreamId: 'other', published: true },
+      { ...voice, id: 'excluded', name: '诗歌', upstreamId: 'other', tags: [], published: true },
     ]);
     const batch = vi.spyOn(api, 'batch').mockResolvedValue({ updated: 592 });
     ui.change('搜索名称或上游 ID', '新闻');
@@ -609,5 +817,489 @@ describe('voice import and preview', () => {
     await flush();
     expect(ui.text()).toContain('登录已过期');
     expect(ui.onSessionExpired).toHaveBeenCalledOnce();
+  });
+});
+
+interface SyncSetupOptions {
+  probeError?: unknown;
+  listModelsError?: unknown;
+  initialJob?: VoiceSyncJob | null;
+}
+
+async function setupSync(selectedVoices: Voice[] = [], options: SyncSetupOptions = {}) {
+  const frame = new HookFrame();
+  const onClose = vi.fn();
+  const onSessionExpired = vi.fn();
+  const onCompletedRefresh = vi.fn();
+  const model = {
+    rawModelId: 'tts-1',
+    displayLabel: 'MiniMax TTS',
+    audioRoutes: [
+      {
+        operation: 'audio.tts',
+        enabled: true,
+        route: { driver: 'minimax-tts', vendor: 'minimax' },
+      },
+    ],
+  } as unknown as Awaited<ReturnType<typeof adminApi.listModels>>['items'][number];
+  const invalidModel = {
+    ...model,
+    rawModelId: 'disabled-route',
+    audioRoutes: [
+      {
+        operation: 'audio.tts',
+        enabled: false,
+        route: { driver: 'minimax-tts', vendor: 'minimax' },
+      },
+    ],
+  } as unknown as Awaited<ReturnType<typeof adminApi.listModels>>['items'][number];
+  const getProbeStatus = vi.spyOn(adminApi, 'getProbeStatus');
+  if (options.probeError) getProbeStatus.mockRejectedValue(options.probeError);
+  else getProbeStatus.mockResolvedValue({ hasSavedKey: true } as never);
+  const listModels = vi
+    .spyOn(adminApi, 'listModels')
+    .mockResolvedValue({ items: [model, invalidModel] } as never);
+  if (options.listModelsError) listModels.mockRejectedValue(options.listModelsError);
+  const render = () =>
+    frame.render(() =>
+      createElement(VoiceSyncDialog, {
+        onClose,
+        onSessionExpired,
+        onCompletedRefresh,
+        selectedVoices,
+        initialJob: options.initialJob,
+      }),
+    );
+  const submit = () =>
+    fire(
+      element(render(), (node) => node.type === 'form'),
+      'onSubmit',
+      { preventDefault() {} },
+    );
+  render();
+  await flush();
+  return {
+    frame,
+    render,
+    submit,
+    getProbeStatus,
+    listModels,
+    onClose,
+    onSessionExpired,
+    onCompletedRefresh,
+    text: () => textContent(render()),
+  };
+}
+
+describe('voice sync dialog', () => {
+  it('loads enabled MiniMax TTS models and blocks paid submission until confirmation', async () => {
+    const selected = { ...voice, id: 'missing-preview', hasPreview: false };
+    const ui = await setupSync([selected]);
+    expect(ui.listModels).not.toHaveBeenCalled();
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '回填模式'),
+      'onChange',
+      {
+        target: { value: 'previews' },
+      },
+    );
+    await flush();
+    ui.render();
+    expect(ui.listModels).toHaveBeenCalledExactlyOnceWith({ category: 'voice', status: 'enabled' });
+    await flush();
+    ui.render();
+    expect(
+      allElements(ui.render()).some(
+        (node) => node.type === 'option' && node.props.value === 'disabled-route',
+      ),
+    ).toBe(false);
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '同步型号'),
+      'onChange',
+      {
+        target: { value: 'tts-1' },
+      },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '试听文案'),
+      'onChange',
+      { target: { value: '请开始播报' } },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '临时 OneLink Key'),
+      'onChange',
+      { target: { value: 'temporary-key' } },
+    );
+    expect(button(ui.render(), '开始同步').props.disabled).toBe(true);
+    const onlySelected = element(ui.render(), (node) => node.props['aria-label'] === '仅补缺试听');
+    fire(onlySelected, 'onChange', { target: { checked: true } });
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '付费确认'),
+      'onChange',
+      {
+        target: { checked: true },
+      },
+    );
+    const start = vi.spyOn(api, 'startSync').mockResolvedValue({
+      job: { ...syncJob, status: 'succeeded', progress: { phase: 'done', processed: 1, total: 1 } },
+    });
+    expect(button(ui.render(), '开始同步').props.disabled).toBe(false);
+    ui.submit();
+    await flush();
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      modelId: 'tts-1',
+      scope: 'previews',
+      maxVoices: 20,
+      previewText: '请开始播报',
+      voiceIds: [selected.id],
+      apiKey: 'temporary-key',
+      confirmPaidTts: true,
+    });
+  });
+
+  it('submits catalog with only scope and an optional non-empty API key', async () => {
+    const ui = await setupSync();
+    expect(element(ui.render(), (node) => node.props['aria-label'] === '回填模式')).toBeDefined();
+    expect(allElements(ui.render()).some((node) => node.props['aria-label'] === '同步型号')).toBe(
+      false,
+    );
+    expect(allElements(ui.render()).some((node) => node.props['aria-label'] === '单次上限')).toBe(
+      false,
+    );
+    expect(allElements(ui.render()).some((node) => node.props['aria-label'] === '试听文案')).toBe(
+      false,
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '临时 OneLink Key'),
+      'onChange',
+      { target: { value: 'catalog-key' } },
+    );
+    const start = vi.spyOn(api, 'startSync').mockResolvedValue({
+      job: { ...syncJob, status: 'succeeded', progress: { phase: 'done', processed: 1, total: 1 } },
+    });
+    ui.submit();
+    await flush();
+    expect(start).toHaveBeenCalledExactlyOnceWith({ scope: 'catalog', apiKey: 'catalog-key' });
+  });
+
+  it('submits all with the paid whitelist and rejects an invalid maxVoices value', async () => {
+    const ui = await setupSync();
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '回填模式'),
+      'onChange',
+      {
+        target: { value: 'all' },
+      },
+    );
+    await flush();
+    ui.render();
+    await flush();
+    ui.render();
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '同步型号'),
+      'onChange',
+      {
+        target: { value: 'tts-1' },
+      },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '单次上限'),
+      'onChange',
+      {
+        target: { value: '' },
+      },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '付费确认'),
+      'onChange',
+      {
+        target: { checked: true },
+      },
+    );
+    const start = vi.spyOn(api, 'startSync');
+    ui.submit();
+    await flush();
+    expect(start).not.toHaveBeenCalled();
+    expect(ui.text()).toContain('单次上限必须是 1–50 的整数');
+  });
+
+  it('submits all with the exact paid whitelist when the form is valid', async () => {
+    const selected = { ...voice, id: 'all-missing-preview', hasPreview: false };
+    const ui = await setupSync([selected]);
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '回填模式'),
+      'onChange',
+      { target: { value: 'all' } },
+    );
+    await flush();
+    ui.render();
+    await flush();
+    ui.render();
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '同步型号'),
+      'onChange',
+      { target: { value: 'tts-1' } },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '试听文案'),
+      'onChange',
+      { target: { value: '请开始播报' } },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '临时 OneLink Key'),
+      'onChange',
+      { target: { value: 'all-key' } },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '仅补缺试听'),
+      'onChange',
+      { target: { checked: true } },
+    );
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '付费确认'),
+      'onChange',
+      { target: { checked: true } },
+    );
+    const start = vi.spyOn(api, 'startSync').mockResolvedValue({
+      job: { ...syncJob, scope: 'all', status: 'running' },
+    });
+    ui.submit();
+    await flush();
+    expect(start).toHaveBeenCalledExactlyOnceWith({
+      scope: 'all',
+      modelId: 'tts-1',
+      maxVoices: 20,
+      previewText: '请开始播报',
+      voiceIds: [selected.id],
+      apiKey: 'all-key',
+      confirmPaidTts: true,
+    });
+  });
+
+  it('keeps catalog available when paid model loading fails', async () => {
+    const ui = await setupSync([], { listModelsError: new Error('model service unavailable') });
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '回填模式'),
+      'onChange',
+      {
+        target: { value: 'previews' },
+      },
+    );
+    await flush();
+    ui.render();
+    await flush();
+    expect(ui.listModels).toHaveBeenCalledOnce();
+    fire(
+      element(ui.render(), (node) => node.props['aria-label'] === '回填模式'),
+      'onChange',
+      {
+        target: { value: 'catalog' },
+      },
+    );
+    const start = vi.spyOn(api, 'startSync').mockResolvedValue({
+      job: { ...syncJob, status: 'succeeded', progress: { phase: 'done', processed: 1, total: 1 } },
+    });
+    ui.submit();
+    await flush();
+    expect(start).toHaveBeenCalledExactlyOnceWith({ scope: 'catalog' });
+  });
+
+  it.each([
+    [401, '登录已过期', true],
+    [503, 'probe unavailable', false],
+  ])(
+    'handles getProbeStatus %s errors without blocking lifecycle handling',
+    async (status, message, expired) => {
+      const ui = await setupSync([], {
+        probeError: new ApiClientError(status, 'PROBE_ERROR', message),
+      });
+      if (expired) expect(ui.onSessionExpired).toHaveBeenCalledOnce();
+      else expect(ui.text()).toContain(message);
+    },
+  );
+
+  it('polls to a terminal receipt, refreshes changed rows, and stops after unmount', async () => {
+    const ui = await setupSync();
+    const runningJob = { ...syncJob, status: 'running' as const };
+    const doneJob: VoiceSyncJob = {
+      ...syncJob,
+      status: 'succeeded',
+      progress: { phase: 'done', processed: 5, total: 5 },
+      summary: { ...syncJob.summary!, created: 1, enriched: 1, previewsBackfilled: 1 },
+    };
+    vi.spyOn(api, 'startSync').mockResolvedValue({ job: runningJob });
+    const getJob = vi.spyOn(api, 'getSyncJob').mockResolvedValue({ job: doneJob });
+    vi.useFakeTimers();
+    ui.submit();
+    await Promise.resolve();
+    ui.render();
+    await vi.advanceTimersByTimeAsync(2000);
+    await Promise.resolve();
+    ui.render();
+    expect(getJob).toHaveBeenCalledExactlyOnceWith(runningJob.id, expect.any(AbortSignal));
+    expect(ui.onCompletedRefresh).toHaveBeenCalledOnce();
+    ui.frame.render(() => null);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(getJob).toHaveBeenCalledOnce();
+    vi.useRealTimers();
+  });
+
+  it('unmounts before the running timer fires without issuing a poll request', async () => {
+    const ui = await setupSync();
+    const runningJob = { ...syncJob, status: 'running' as const };
+    vi.spyOn(api, 'startSync').mockResolvedValue({ job: runningJob });
+    const getJob = vi.spyOn(api, 'getSyncJob');
+    vi.useFakeTimers();
+    try {
+      ui.submit();
+      await Promise.resolve();
+      ui.render();
+      ui.frame.render(() => null);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(getJob).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('aborts an in-flight poll when the dialog unmounts', async () => {
+    const ui = await setupSync();
+    const runningJob = { ...syncJob, status: 'running' as const };
+    vi.spyOn(api, 'startSync').mockResolvedValue({ job: runningJob });
+    let signal: AbortSignal | undefined;
+    const getJob = vi.spyOn(api, 'getSyncJob').mockImplementation((_id, requestSignal) => {
+      signal = requestSignal;
+      return new Promise(() => {});
+    });
+    vi.useFakeTimers();
+    try {
+      ui.submit();
+      await Promise.resolve();
+      ui.render();
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(getJob).toHaveBeenCalledOnce();
+      expect(signal?.aborted).toBe(false);
+      ui.frame.render(() => null);
+      expect(signal?.aborted).toBe(true);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(getJob).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stops polling and expires the session after a 401 response', async () => {
+    const ui = await setupSync();
+    const runningJob = { ...syncJob, status: 'running' as const };
+    vi.spyOn(api, 'startSync').mockResolvedValue({ job: runningJob });
+    const getJob = vi
+      .spyOn(api, 'getSyncJob')
+      .mockRejectedValue(new ApiClientError(401, 'ADMIN_UNAUTHORIZED', '登录已过期'));
+    vi.useFakeTimers();
+    try {
+      ui.submit();
+      await Promise.resolve();
+      ui.render();
+      await vi.advanceTimersByTimeAsync(2000);
+      await Promise.resolve();
+      expect(getJob).toHaveBeenCalledOnce();
+      expect(ui.onSessionExpired).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(getJob).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('surfaces a non-401 poll failure and allows an explicit retry', async () => {
+    const ui = await setupSync();
+    const runningJob = { ...syncJob, status: 'running' as const };
+    vi.spyOn(api, 'startSync').mockResolvedValue({ job: runningJob });
+    const getJob = vi
+      .spyOn(api, 'getSyncJob')
+      .mockRejectedValue(new Error('sync temporarily unavailable'));
+    vi.useFakeTimers();
+    try {
+      ui.submit();
+      await Promise.resolve();
+      ui.render();
+      await vi.advanceTimersByTimeAsync(2000);
+      await Promise.resolve();
+      expect(ui.text()).toContain('sync temporarily unavailable');
+      fire(button(ui.render(), '重试读取状态'), 'onClick');
+      ui.render();
+      await vi.advanceTimersByTimeAsync(2000);
+      await Promise.resolve();
+      expect(getJob).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['partial' as const, '部分完成'],
+    ['failed' as const, '失败'],
+  ])('renders %s receipts with a structured failure table', async (status, label) => {
+    const ui = await setupSync();
+    const runningJob = { ...syncJob, status: 'running' as const };
+    const terminalJob: VoiceSyncJob = {
+      ...syncJob,
+      status,
+      progress: { phase: 'done', processed: 2, total: 2 },
+      summary: {
+        ...syncJob.summary!,
+        failed: 1,
+        errors: [
+          {
+            upstreamId: 'upstream-1',
+            stage: 'catalog',
+            code: 'UPSTREAM_TIMEOUT',
+            message: '上游超时',
+          },
+        ],
+      },
+    };
+    vi.spyOn(api, 'startSync').mockResolvedValue({ job: runningJob });
+    vi.spyOn(api, 'getSyncJob').mockResolvedValue({ job: terminalJob });
+    vi.useFakeTimers();
+    try {
+      ui.submit();
+      await Promise.resolve();
+      ui.render();
+      await vi.advanceTimersByTimeAsync(2000);
+      await Promise.resolve();
+      expect(ui.text()).toContain(label);
+      expect(ui.text()).toContain('upstream-1');
+      expect(ui.text()).toContain('目录');
+      expect(element(ui.render(), (node) => node.type === 'tbody')).toBeDefined();
+    } finally {
+      ui.frame.render(() => null);
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshes the library when startSync directly returns a changed terminal job', async () => {
+    const ui = await setupSync();
+    const terminalJob: VoiceSyncJob = {
+      ...syncJob,
+      status: 'succeeded',
+      progress: { phase: 'done', processed: 2, total: 2 },
+      summary: { ...syncJob.summary!, created: 1 },
+    };
+    const start = vi.spyOn(api, 'startSync').mockResolvedValue({ job: terminalJob });
+    ui.submit();
+    await flush();
+    expect(start).toHaveBeenCalledExactlyOnceWith({ scope: 'catalog' });
+    expect(ui.onCompletedRefresh).toHaveBeenCalledOnce();
+  });
+
+  it('adopts an initial running job that arrives after the dialog first renders', async () => {
+    const options: SyncSetupOptions = { initialJob: null };
+    const ui = await setupSync([], options);
+    options.initialJob = { ...syncJob, status: 'running' };
+    ui.render();
+    ui.render();
+    expect(ui.text()).toContain('任务进行中');
+    ui.frame.render(() => null);
   });
 });

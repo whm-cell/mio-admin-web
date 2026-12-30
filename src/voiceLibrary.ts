@@ -20,8 +20,73 @@ export interface Voice extends VoiceMetadata {
   updatedAt: string;
 }
 
+export interface VoiceFilterOptions {
+  languages: string[];
+  accents: string[];
+  genders: string[];
+  ages: string[];
+  styles: string[];
+  tags: string[];
+}
+
 export interface VoiceLibrary {
   items: Voice[];
+  filterOptions: VoiceFilterOptions;
+}
+
+export type VoiceSyncScope = 'catalog' | 'previews' | 'all';
+export type VoiceSyncStatus = 'running' | 'succeeded' | 'partial' | 'failed';
+
+export interface VoiceSyncCatalogInput {
+  scope: 'catalog';
+  apiKey?: string;
+}
+
+export interface VoiceSyncPaidInput {
+  scope: 'previews' | 'all';
+  modelId: string;
+  maxVoices: number;
+  previewText?: string;
+  voiceIds?: string[];
+  apiKey?: string;
+  confirmPaidTts: true;
+}
+
+export type VoiceSyncInput = VoiceSyncCatalogInput | VoiceSyncPaidInput;
+
+export interface VoiceSyncProgress {
+  phase: 'catalog' | 'previews' | 'done';
+  processed: number;
+  total: number | null;
+}
+
+export interface VoiceSyncSummary {
+  catalogFetched: number;
+  created: number;
+  enriched: number;
+  previewsBackfilled: number;
+  samplesBackfilled: number;
+  skipped: number;
+  failed: number;
+  errors: Array<{
+    upstreamId: string;
+    stage: 'catalog' | 'preview';
+    code: string;
+    message: string;
+  }>;
+}
+
+export interface VoiceSyncJob {
+  id: string;
+  scope: VoiceSyncScope;
+  status: VoiceSyncStatus;
+  actorName: string;
+  progress: VoiceSyncProgress;
+  summary: VoiceSyncSummary | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  startedAt: string;
+  finishedAt: string | null;
 }
 
 export type VoiceInput = Pick<Voice, 'upstreamId' | 'name'> & Partial<VoiceMetadata>;
@@ -49,6 +114,21 @@ const voicePath = (id: string) => `/voice-library/${encodeURIComponent(id)}`;
 
 export const voiceLibraryApi = {
   list: () => adminRequest<VoiceLibrary>('/voice-library', { cache: 'no-store' }),
+
+  startSync: (input: VoiceSyncInput) =>
+    adminRequest<{ job: VoiceSyncJob }>('/voice-library/sync', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }),
+
+  getLatestSync: () =>
+    adminRequest<{ job: VoiceSyncJob | null }>('/voice-library/sync/latest', { cache: 'no-store' }),
+
+  getSyncJob: (jobId: string, signal?: AbortSignal) =>
+    adminRequest<{ job: VoiceSyncJob }>(`/voice-library/sync/${encodeURIComponent(jobId)}`, {
+      signal,
+      cache: 'no-store',
+    }),
 
   create: (input: VoiceInput) =>
     adminRequest<Voice>('/voice-library', { method: 'POST', body: JSON.stringify(input) }),

@@ -1,17 +1,18 @@
-import { FileUp, Play, Plus, RefreshCw, Search } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Download, FileUp, Play, Plus, RefreshCw, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ApiClientError } from '../api';
 import { voiceLibraryApi } from '../voiceLibrary';
-import type { Voice, VoiceLibrary } from '../voiceLibrary';
+import type { Voice, VoiceLibrary, VoiceSyncJob } from '../voiceLibrary';
 import { catalogErrorMessage } from './CreateModelModal';
 import { VoiceAuditDialog } from './VoiceAuditDialog';
 import { voiceButton, voiceField, voicePrimary } from './VoiceDialog';
 import { VoiceEditor } from './VoiceEditor';
 import { VoiceImportDialog } from './VoiceImportDialog';
 import { VoicePlayer, VoiceUploadDialog } from './VoicePreview';
+import { VoiceSyncDialog } from './VoiceSyncDialog';
 
 type Action = 'edit' | 'preview' | 'upload' | 'audit';
-type Modal = 'create' | 'import' | { action: Action; voice: Voice };
+type Modal = 'create' | 'import' | 'sync' | { action: Action; voice: Voice };
 const pageSize = 25;
 const rowAction =
   'cursor-pointer rounded py-1 font-medium text-indigo-600 hover:text-indigo-800 disabled:cursor-default disabled:text-slate-400';
@@ -131,52 +132,103 @@ function VoiceTable({
 interface Filters {
   search: string;
   status: string;
+  language: string;
+  gender: string;
+  age: string;
+  hasPreview: string;
+  accent: string;
+  style: string;
+  tag: string;
+  hasSample: string;
 }
 
-const emptyFilters = { search: '', status: '' };
+const emptyFilters: Filters = {
+  search: '',
+  status: '',
+  language: '',
+  gender: '',
+  age: '',
+  hasPreview: '',
+  accent: '',
+  style: '',
+  tag: '',
+  hasSample: '',
+};
 
-function VoiceDirectory({
+function matchesFilters(voice: Voice, filters: Filters) {
+  const query = filters.search.trim();
+  const queryLower = query.toLowerCase();
+  const matchesText =
+    !query ||
+    voice.upstreamId.includes(query) ||
+    voice.name.toLowerCase().includes(queryLower) ||
+    (voice.description ?? '').toLowerCase().includes(queryLower) ||
+    voice.tags.some((tag) => tag.toLowerCase().includes(queryLower));
+  return (
+    matchesText &&
+    (!filters.status || voice.published === (filters.status === 'published')) &&
+    (!filters.language || voice.language === filters.language) &&
+    (!filters.gender || voice.gender === filters.gender) &&
+    (!filters.age || voice.age === filters.age) &&
+    (!filters.accent || voice.accent === filters.accent) &&
+    (!filters.style || voice.style === filters.style) &&
+    (!filters.tag || voice.tags.includes(filters.tag)) &&
+    (!filters.hasPreview || voice.hasPreview === (filters.hasPreview === 'with')) &&
+    (!filters.hasSample || voice.hasSample === (filters.hasSample === 'with'))
+  );
+}
+
+function FilterSelect({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: string;
+  options: string[];
+  onChange: (value: string) => void;
+}) {
+  return (
+    <select
+      className={voiceField}
+      aria-label={label}
+      value={value}
+      onChange={(event) => onChange(event.target.value)}
+    >
+      <option value="">全部{label}</option>
+      {options.map((option) => (
+        <option key={option} value={option}>
+          {option}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+function VoiceFilterBar({
   library,
-  open,
-  onPublish,
+  filters,
+  matchesCount,
+  showMore,
+  onFilter,
+  onToggleMore,
 }: {
   library: VoiceLibrary;
-  open: (modal: Modal) => void;
-  onPublish: (target: Voice | Set<string>, published: boolean) => Promise<boolean>;
+  filters: Filters;
+  matchesCount: number;
+  showMore: boolean;
+  onFilter: (next: Partial<Filters>) => void;
+  onToggleMore: () => void;
 }) {
-  const [filters, setFilters] = useState<Filters>(emptyFilters);
-  const [page, setPage] = useState(1);
-  const [selected, setSelected] = useState(new Set<string>());
-  function filter(next: Partial<Filters>) {
-    setSelected(new Set());
-    setFilters({ ...filters, ...next });
-    setPage(1);
-  }
-
-  const query = filters.search.trim();
-  const nameQuery = query.toLowerCase();
-  const matches = library.items.filter(
-    (voice) =>
-      (!filters.status || voice.published === (filters.status === 'published')) &&
-      (!query || voice.name.toLowerCase().includes(nameQuery) || voice.upstreamId.includes(query)),
-  );
-  const pages = Math.max(1, Math.ceil(matches.length / pageSize));
-  const current = Math.min(page, pages);
-  const items = matches.slice((current - 1) * pageSize, current * pageSize);
-
-  function toggle(id: string) {
-    const next = new Set(selected);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    setSelected(next);
-  }
-
-  async function publish(target: Voice | Set<string>, published: boolean) {
-    if (await onPublish(target, published)) setSelected(new Set());
-  }
-
+  const moreOptions =
+    library.filterOptions.accents.length > 0 ||
+    library.filterOptions.styles.length > 0 ||
+    library.filterOptions.tags.length > 0 ||
+    library.items.length > 0;
+  const filtersActive = Object.values(filters).some(Boolean);
   return (
-    <section aria-label="官方音色列表" className="rounded-xl border border-slate-200 bg-white">
+    <>
       <div className="flex flex-wrap items-center gap-2 p-3">
         <label className="relative min-w-48 flex-1">
           <Search
@@ -189,23 +241,169 @@ function VoiceDirectory({
             placeholder="搜索名称或上游 ID"
             className={`${voiceField} w-full pl-9`}
             value={filters.search}
-            onChange={(event) => filter({ search: event.target.value })}
+            onChange={(event) => onFilter({ search: event.target.value })}
           />
         </label>
         <select
           className={voiceField}
           aria-label="上架状态"
           value={filters.status}
-          onChange={(event) => filter({ status: event.target.value })}
+          onChange={(event) => onFilter({ status: event.target.value })}
         >
           <option value="">全部状态</option>
           <option value="published">已上架</option>
           <option value="unpublished">未上架</option>
         </select>
+        <FilterSelect
+          label="语言"
+          value={filters.language}
+          options={library.filterOptions.languages}
+          onChange={(language) => onFilter({ language })}
+        />
+        <FilterSelect
+          label="性别"
+          value={filters.gender}
+          options={library.filterOptions.genders}
+          onChange={(gender) => onFilter({ gender })}
+        />
+        <FilterSelect
+          label="年龄"
+          value={filters.age}
+          options={library.filterOptions.ages}
+          onChange={(age) => onFilter({ age })}
+        />
+        <select
+          className={voiceField}
+          aria-label="试听状态"
+          value={filters.hasPreview}
+          onChange={(event) => onFilter({ hasPreview: event.target.value })}
+        >
+          <option value="">全部试听</option>
+          <option value="with">有试听</option>
+          <option value="without">缺试听</option>
+        </select>
+        {moreOptions && (
+          <button
+            type="button"
+            className={voiceButton}
+            aria-expanded={showMore}
+            onClick={onToggleMore}
+          >
+            更多筛选
+          </button>
+        )}
+        {filtersActive && (
+          <button type="button" className={rowAction} onClick={() => onFilter(emptyFilters)}>
+            清空筛选
+          </button>
+        )}
         <span className="px-2 tabular-nums text-slate-500" role="status">
-          共 {matches.length} 条
+          共 {matchesCount} 条
         </span>
       </div>
+      {showMore && moreOptions && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 bg-slate-50/60 px-3 py-2">
+          <FilterSelect
+            label="口音"
+            value={filters.accent}
+            options={library.filterOptions.accents}
+            onChange={(accent) => onFilter({ accent })}
+          />
+          <FilterSelect
+            label="风格"
+            value={filters.style}
+            options={library.filterOptions.styles}
+            onChange={(style) => onFilter({ style })}
+          />
+          <FilterSelect
+            label="标签"
+            value={filters.tag}
+            options={library.filterOptions.tags}
+            onChange={(tag) => onFilter({ tag })}
+          />
+          <select
+            className={voiceField}
+            aria-label="短样本状态"
+            value={filters.hasSample}
+            onChange={(event) => onFilter({ hasSample: event.target.value })}
+          >
+            <option value="">全部短样本</option>
+            <option value="with">有短样本</option>
+            <option value="without">缺短样本</option>
+          </select>
+        </div>
+      )}
+    </>
+  );
+}
+
+function VoiceDirectory({
+  library,
+  open,
+  onPublish,
+  onSelectionChange,
+}: {
+  library: VoiceLibrary;
+  open: (modal: Modal) => void;
+  onPublish: (target: Voice | Set<string>, published: boolean) => Promise<boolean>;
+  onSelectionChange: (ids: Set<string>) => void;
+}) {
+  const [filters, setFilters] = useState<Filters>(emptyFilters);
+  const [page, setPage] = useState(1);
+  const [selected, setSelected] = useState(new Set<string>());
+  const [showMore, setShowMore] = useState(false);
+
+  function updateSelected(next: Set<string>) {
+    setSelected(next);
+  }
+
+  function filter(next: Partial<Filters>) {
+    updateSelected(new Set());
+    setFilters((current) => ({ ...current, ...next }));
+    setPage(1);
+  }
+
+  const matches = useMemo(
+    () => library.items.filter((voice) => matchesFilters(voice, filters)),
+    [library.items, filters],
+  );
+  useEffect(() => {
+    const matchIds = new Set(matches.map((voice) => voice.id));
+    setSelected((current) => {
+      const next = new Set([...current].filter((id) => matchIds.has(id)));
+      return next.size === current.size ? current : next;
+    });
+  }, [library.items, filters, matches, onSelectionChange]);
+
+  useEffect(() => {
+    onSelectionChange(selected);
+  }, [selected, onSelectionChange]);
+
+  const pages = Math.max(1, Math.ceil(matches.length / pageSize));
+  const current = Math.min(page, pages);
+  const items = matches.slice((current - 1) * pageSize, current * pageSize);
+
+  function toggle(id: string) {
+    const next = new Set(selected);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    updateSelected(next);
+  }
+
+  async function publish(target: Voice | Set<string>, published: boolean) {
+    if (await onPublish(target, published)) updateSelected(new Set());
+  }
+
+  return (
+    <section aria-label="官方音色列表" className="rounded-xl border border-slate-200 bg-white">
+      <VoiceFilterBar
+        library={library}
+        filters={filters}
+        matchesCount={matches.length}
+        showMore={showMore}
+        onFilter={filter}
+        onToggleMore={() => setShowMore((current) => !current)}
+      />
       {items.length ? (
         <>
           <div className="flex flex-wrap items-center gap-3 border-t border-slate-100 bg-slate-50/60 px-4 py-2">
@@ -214,13 +412,13 @@ function VoiceDirectory({
                 type="checkbox"
                 aria-label="全选筛选结果"
                 className="size-3.5 cursor-pointer accent-indigo-600"
-                checked={selected.size === matches.length}
+                checked={matches.length > 0 && selected.size === matches.length}
                 ref={(input) => {
                   if (input)
                     input.indeterminate = selected.size > 0 && selected.size < matches.length;
                 }}
                 onChange={(event) =>
-                  setSelected(new Set(event.target.checked ? matches.map((v) => v.id) : []))
+                  updateSelected(new Set(event.target.checked ? matches.map((v) => v.id) : []))
                 }
               />
               全选筛选结果（{matches.length} 条）
@@ -229,7 +427,7 @@ function VoiceDirectory({
               已选 {selected.size} 条
             </span>
             {selected.size > 0 && (
-              <button type="button" className={rowAction} onClick={() => setSelected(new Set())}>
+              <button type="button" className={rowAction} onClick={() => updateSelected(new Set())}>
                 清空选择
               </button>
             )}
@@ -258,7 +456,7 @@ function VoiceDirectory({
             toggle={toggle}
             publish={(voice) => publish(voice, !voice.published)}
             open={(action, voice) => {
-              if (action === 'edit') setSelected(new Set());
+              if (action === 'edit') updateSelected(new Set());
               open({ action, voice });
             }}
           />
@@ -310,14 +508,22 @@ function VoiceDirectory({
 
 export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () => void }) {
   const [library, setLibrary] = useState<VoiceLibrary | null>(null);
+  const [listLoading, setListLoading] = useState(true);
   const [revision, setRevision] = useState(0);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [modal, setModal] = useState<Modal | null>(null);
   const [publishing, setPublishing] = useState(false);
+  const [selectedVoiceIds, setSelectedVoiceIds] = useState(new Set<string>());
+  const [latestSync, setLatestSync] = useState<VoiceSyncJob | null>(null);
+
+  const onSelectionChange = useCallback((ids: Set<string>) => {
+    setSelectedVoiceIds(ids);
+  }, []);
 
   useEffect(() => {
     let active = true;
+    setListLoading(true);
     voiceLibraryApi
       .list()
       .then((data) => {
@@ -327,18 +533,40 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
         if (!active) return;
         if (err instanceof ApiClientError && err.status === 401) onSessionExpired();
         setError(catalogErrorMessage(err, '无法加载音色库，请重试。'));
+      })
+      .finally(() => {
+        if (active) setListLoading(false);
       });
     return () => {
       active = false;
     };
   }, [revision, onSessionExpired]);
 
-  function refresh() {
+  useEffect(() => {
+    let active = true;
+    voiceLibraryApi
+      .getLatestSync()
+      .then(({ job }) => {
+        if (active) setLatestSync(job);
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        if (err instanceof ApiClientError && err.status === 401) {
+          onSessionExpired();
+          return;
+        }
+        setError(catalogErrorMessage(err, '无法读取音色同步状态，请刷新重试。'));
+      });
+    return () => {
+      active = false;
+    };
+  }, [onSessionExpired]);
+
+  const refresh = useCallback(() => {
     setError('');
     setNotice('');
-    setLibrary(null);
     setRevision((value) => value + 1);
-  }
+  }, []);
 
   function onSaved(voice: Voice, message: string) {
     setLibrary((current) => {
@@ -365,6 +593,7 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
         setLibrary(
           (current) =>
             current && {
+              ...current,
               items: current.items.map((voice) =>
                 target.has(voice.id) ? { ...voice, published } : voice,
               ),
@@ -393,7 +622,9 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
 
   const actions = { onSessionExpired, onClose: () => setModal(null) };
   const selected = modal && typeof modal === 'object' ? modal : null;
-  const loading = !library && !error;
+  const loading = listLoading;
+  const selectedVoices = library?.items.filter((voice) => selectedVoiceIds.has(voice.id)) ?? [];
+  const runningSync = latestSync?.status === 'running' ? latestSync : null;
   return (
     <div className="space-y-4 text-xs text-slate-700">
       <header className="flex flex-wrap items-center justify-between gap-3">
@@ -431,8 +662,27 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
             <Plus className="size-3.5" aria-hidden="true" />
             新增音色
           </button>
+          <button
+            type="button"
+            className={voiceButton}
+            disabled={!library || publishing}
+            onClick={() => open('sync')}
+          >
+            <Download className="size-3.5" aria-hidden="true" />
+            拉取回填
+          </button>
         </div>
       </header>
+      {runningSync && (
+        <button
+          type="button"
+          className="w-fit text-left text-slate-600 underline decoration-slate-300 underline-offset-2"
+          onClick={() => setModal('sync')}
+        >
+          拉取回填进行中 · {runningSync.progress.processed}
+          {runningSync.progress.total === null ? '' : `/${runningSync.progress.total}`}
+        </button>
+      )}
       {error && (
         <p role="alert" className="rounded-md bg-rose-50 p-3 text-rose-700">
           {error}
@@ -455,10 +705,10 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
           aria-busy={publishing}
         >
           <VoiceDirectory
-            key={library.items.length}
             library={library}
             open={open}
             onPublish={publish}
+            onSelectionChange={onSelectionChange}
           />
         </fieldset>
       )}
@@ -471,6 +721,15 @@ export function VoiceLibraryPage({ onSessionExpired }: { onSessionExpired: () =>
         <VoiceUploadDialog {...actions} voice={selected.voice} onSaved={onSaved} />
       )}
       {selected?.action === 'audit' && <VoiceAuditDialog {...actions} voice={selected.voice} />}
+      {modal === 'sync' && (
+        <VoiceSyncDialog
+          {...actions}
+          selectedVoices={selectedVoices}
+          initialJob={latestSync}
+          onJobChange={setLatestSync}
+          onCompletedRefresh={refresh}
+        />
+      )}
     </div>
   );
 }
